@@ -1,0 +1,190 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { content } from "../../lib/db";
+import {
+  Shell,
+  Heading,
+  OfferSection,
+  EventSection,
+  PriceSection,
+  Faq,
+} from "../../components/public";
+import { PlatformCards, GiveawayCountdown } from "../../components/ui";
+import { Booking, Tracking, Enquiry } from "../../components/booking";
+type Props = {
+  params: Promise<{ section: string }>;
+  searchParams: Promise<{ plan?: string; date?: string }>;
+};
+const names: Record<string, string> = {
+  gaming: "Gaming experiences",
+  pricing: "Gaming plans & pricing",
+  offers: "Festival offers",
+  events: "Festival events",
+  book: "Book your slot",
+  track: "Track your booking",
+  contact: "Contact Escape",
+  policies: "Booking policies",
+  giveaway: "Lucky winner giveaway",
+};
+export const dynamic = "force-dynamic";
+export async function generateMetadata({ params }: Props) {
+  const { section } = await params;
+  return {
+    title: names[section],
+    robots: section === "track" ? { index: false, follow: false } : undefined,
+  };
+}
+export default async function Section({ params, searchParams }: Props) {
+  const { section } = await params;
+  if (!Object.hasOwn(names, section)) notFound();
+  const data = await content();
+  const q = await searchParams;
+  const extra = data as typeof data & {
+    policies?: Record<string, string>;
+    giveaway?: {
+      enabled: boolean;
+      permissions: boolean;
+      opens: string;
+      closes: string;
+      rules: string;
+      prize: string;
+      announcement: string;
+    };
+  };
+  return (
+    <Shell data={data}>
+      <section className="page-head">
+        <div className="wrap">
+          <span className="eyebrow">ESCAPE GAMING ARENA</span>
+          <h1>{names[section]}</h1>
+        </div>
+      </section>
+      {section === "gaming" && (
+        <section className="section wrap">
+          <PlatformCards />
+          <p>
+            One shared display supports one solo session at a time. Special
+            arrangements depend on availability.
+          </p>
+          <Link className="button" href="/pricing">
+            Explore Gaming Plans
+          </Link>
+        </section>
+      )}
+      {section === "pricing" && <PriceSection data={data} />}
+      {section === "offers" && <OfferSection data={data} all />}
+      {section === "events" && <EventSection data={data} />}
+      {section === "book" && (
+        <section className="section wrap">
+          <Booking
+            plans={data.plans}
+            config={data.settings}
+            online={data.online}
+            initialPlan={q.plan}
+            initialDate={q.date}
+          />
+        </section>
+      )}
+      {section === "track" && (
+        <section className="section wrap">
+          <Tracking />
+        </section>
+      )}
+      {section === "contact" && (
+        <>
+          <section className="section wrap contact-grid">
+            <div>
+              <Heading
+                label="PUNE"
+                title="Get in touch"
+                description={data.settings.location}
+              />
+              <p>
+                Advance booking only. See the booking calendar for current
+                opening hours and available dates. Detailed directions are
+                shared privately with confirmed customers.
+              </p>
+              <a className="button secondary" href={data.settings.instagram}>
+                Instagram · @itz._gg_
+              </a>
+            </div>
+            <Enquiry kind="contact" />
+            <div id="custom">
+              <Heading
+                label="SPECIAL ARRANGEMENTS"
+                title="Request a custom package"
+                description="Ask about extra gaming time, controllers, multiplayer or other games. Availability and quotes are confirmed individually."
+              />
+              <Enquiry kind="custom" />
+            </div>
+          </section>
+          <Faq data={data} />
+        </>
+      )}
+      {section === "policies" && (
+        <section className="section wrap policy">
+          {Object.entries({
+            booking:
+              "Book in advance. A submitted request remains pending until the arena confirms it. Only one session can use the shared display at a time.",
+            terms:
+              "Observe applicable game age ratings. Younger customers need guardian involvement where appropriate. Arrive at the agreed time, treat equipment with care and ask the arena to approve extensions.",
+            cancellation:
+              "Use the tracking page to request cancellation or rescheduling. Approval depends on availability and the circumstances of the booking. Contact the arena about late arrivals, no-shows and refunds.",
+            privacy:
+              "We collect the details needed to review and manage session requests. Keep your tracking link private. Contact Escape to ask about access or deletion.",
+            giveaway:
+              "Free entry when registration opens. Eligibility, prize arrangements and draw rules will be published before entries open.",
+            ...extra.policies,
+          }).map(([key, body]) => (
+            <article key={key} id={key}>
+              <h2>
+                {key === "cancellation"
+                  ? "Cancellation and refunds"
+                  : key.charAt(0).toUpperCase() + key.slice(1)}
+              </h2>
+              <p>{body}</p>
+            </article>
+          ))}
+        </section>
+      )}
+      {section === "giveaway" && (
+        <section className="section wrap">
+          <article className="panel">
+            <img className="giveaway-image" src="/prize.webp" alt="" />
+            <h2>One full day of PS5 + GTA VI</h2>
+            {extra.giveaway?.enabled && extra.giveaway.permissions && (
+              <GiveawayCountdown
+                opens={extra.giveaway.opens}
+                closes={extra.giveaway.closes}
+              />
+            )}
+            <p>
+              Free entry when registration opens.{" "}
+              <Link className="text-link" href="/policies#giveaway">
+                Giveaway terms
+              </Link>
+            </p>
+            <p>
+              {extra.giveaway?.prize ||
+                "The prize is temporary one-day gaming access."}
+            </p>
+            <p>
+              {extra.giveaway?.rules ||
+                "Registration is closed while prize arrangements, rules and eligibility are reviewed."}
+            </p>
+            {extra.giveaway?.announcement && (
+              <p>{extra.giveaway.announcement}</p>
+            )}
+            {extra.giveaway?.enabled &&
+              extra.giveaway.permissions &&
+              extra.giveaway.rules &&
+              Date.parse(extra.giveaway.opens) <= Date.now() &&
+              Date.now() < Date.parse(extra.giveaway.closes) && (
+                <Enquiry kind="giveaway" />
+              )}
+          </article>
+        </section>
+      )}
+    </Shell>
+  );
+}

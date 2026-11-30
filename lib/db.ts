@@ -1,0 +1,30 @@
+import { createClient } from "@supabase/supabase-js";
+import { plans, settings, offers, events, faq, type Plan } from "./content";
+export const configured = () =>
+  Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+export function db() {
+  if (!configured()) throw new Error("Booking database is not configured.");
+  return createClient(
+    process.env.SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { auth: { persistSession: false, autoRefreshToken: false } },
+  );
+}
+export async function content() {
+  const defaults = { plans, settings, offers, events, faq };
+  if (!configured()) return { ...defaults, online: false };
+  const client = db();
+  const [p, c] = await Promise.all([
+    client.from("gaming_packages").select("*").order("minutes"),
+    client.from("website_settings").select("value").eq("id", 1).single(),
+  ]);
+  if (p.error || c.error) return { ...defaults, online: false };
+  const value = c.data.value;
+  return {
+    ...defaults,
+    ...value,
+    settings: { ...settings, ...value.settings },
+    plans: p.data as Plan[],
+    online: true,
+  } as typeof defaults & { online: boolean };
+}

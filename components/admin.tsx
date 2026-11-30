@@ -1,0 +1,1917 @@
+"use client";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  Activity,
+  ArrowRight,
+  Bell,
+  Calendar,
+  ChartNoAxesCombined,
+  ClipboardList,
+  Gamepad2,
+  Gift,
+  Image,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Settings,
+  Users,
+  Wallet,
+} from "lucide-react";
+import { Brand } from "./ui";
+import { OfferEditor } from "./offer-editor";
+import {
+  money,
+  ist,
+  settings,
+  offers,
+  events,
+  faq,
+  type Plan,
+} from "../lib/content";
+type Booking = {
+  id: string;
+  reference: string;
+  name: string;
+  email: string;
+  platform: string;
+  plan_name: string;
+  minutes: number;
+  total: number;
+  discount: number;
+  base_price: number;
+  additional_charges: number;
+  created_at: string;
+  status: string;
+  payment: string;
+  starts_at: string;
+  ends_at: string;
+  notes: string;
+  internal_notes: string;
+  session_end?: string;
+};
+type Expense = {
+  id: number;
+  label: string;
+  category: string;
+  amount: number;
+  date: string;
+  actual: boolean;
+};
+type Row = {
+  id: number;
+  kind: string;
+  name: string;
+  email: string;
+  message: string;
+  status: string;
+  quotation: number | null;
+  response: string | null;
+  booking_id?: string;
+  created_at: string;
+};
+type Entry = {
+  id: string;
+  name: string;
+  email: string;
+  status: string;
+  reason: string;
+};
+type Site = {
+  settings?: typeof settings;
+  offers?: typeof offers;
+  events?: typeof events;
+  faq?: typeof faq;
+  policies?: Record<string, string>;
+  giveaway?: unknown;
+};
+type Data = {
+  bookings: Booking[];
+  reservations: {
+    id: string;
+    period: string;
+    kind: string;
+    booking_id: string | null;
+  }[];
+  packages: Plan[];
+  customers: { id: string; name: string; email: string; notes: string }[];
+  expenses: Expense[];
+  payments: { booking_id: string; amount: number; created_at: string }[];
+  inbox: Row[];
+  notifications: {
+    id: number;
+    message: string;
+    read: boolean;
+    created_at: string;
+  }[];
+  audit: { id: number; action: string; target: string; created_at: string }[];
+  entries: Entry[];
+  draws: {
+    id: string;
+    entry_id: string;
+    confirmed: boolean;
+    created_at: string;
+  }[];
+  site: { value: Site };
+};
+const tabs = [
+  ["Overview", LayoutDashboard],
+  ["Bookings", ClipboardList],
+  ["Booking Calendar", Calendar],
+  ["Live Sessions", Activity],
+  ["Customers", Users],
+  ["Gaming Packages", Gamepad2],
+  ["Availability", Calendar],
+  ["Offers and Banners", Image],
+  ["Events", Calendar],
+  ["Giveaway", Gift],
+  ["Custom Requests", ClipboardList],
+  ["Payments", Wallet],
+  ["Expenses", Wallet],
+  ["Revenue and Analytics", ChartNoAxesCombined],
+  ["Notifications", Bell],
+  ["Website Management", Image],
+  ["Settings", Settings],
+  ["Audit Logs", ClipboardList],
+] as const;
+function csv(
+  name: string,
+  rows: (string | number | boolean | null | undefined)[][],
+) {
+  const contents = rows
+    .map((row) =>
+      row
+        .map((cell) => {
+          let v = String(cell ?? "");
+          if (/^[\s]*[=+@-]|^[\r\n\t]/.test(v)) v = "'" + v;
+          return '"' + v.replaceAll('"', '""') + '"';
+        })
+        .join(","),
+    )
+    .join("\r\n");
+  const url = URL.createObjectURL(
+    new Blob([contents], { type: "text/csv;charset=utf-8" }),
+  );
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name + ".csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+const local = (d: FormDataEntryValue | null) =>
+  typeof d === "string" && d ? d + ":00+05:30" : "";
+const dateIST = (d: string) =>
+  new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" }).format(
+    new Date(d),
+  );
+function validMoney(v: FormDataEntryValue | null) {
+  return Math.round(Number(v) * 100);
+}
+const statusActions: Record<string, string[]> = {
+  pending: [
+    "under review",
+    "confirmed",
+    "rejected",
+    "cancelled",
+    "rescheduled",
+    "expired",
+  ],
+  "under review": [
+    "confirmed",
+    "rejected",
+    "cancelled",
+    "rescheduled",
+    "expired",
+  ],
+  confirmed: ["ready", "started", "cancelled", "rescheduled", "no-show"],
+  ready: ["started", "cancelled", "rescheduled", "no-show"],
+  rescheduled: ["confirmed", "started", "cancelled", "rescheduled", "no-show"],
+  started: ["completed"],
+};
+const expenseSeed = [
+  ["PS5 rental", 2583],
+  ["GTA VI rental", 1582],
+  ["Electricity", 200],
+  ["Cleaning and setup", 100],
+  ["Emergency budget", 535],
+];
+function SessionTimer({ end }: { end: string }) {
+  const [now, set] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => set(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const seconds = Math.max(0, Math.ceil((Date.parse(end) - now) / 1000));
+  return (
+    <strong className={seconds <= 600 ? "accent" : ""}>
+      {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+      {seconds === 0
+        ? " · Session time completed"
+        : seconds <= 300
+          ? " · Under 5 minutes remaining"
+          : seconds <= 600
+            ? " · Under 10 minutes remaining"
+            : ""}
+    </strong>
+  );
+}
+export function Dashboard({
+  signedIn,
+  initial,
+}: {
+  signedIn: boolean;
+  initial: Site | null;
+}) {
+  const router = useRouter();
+  const [tab, setTab] = useState("Overview"),
+    [collapsed, collapse] = useState(false),
+    [data, setData] = useState<Data>(),
+    [busy, setBusy] = useState(false),
+    [err, setErr] = useState(""),
+    [notice, setNotice] = useState(""),
+    [query, setQuery] = useState(""),
+    [filter, setFilter] = useState(""),
+    [platform, setPlatform] = useState(""),
+    [payment, setPayment] = useState(""),
+    [day, setDay] = useState(""),
+    [view, setView] = useState("timeline"),
+    [selected, setSelected] = useState<Booking>(),
+    [editExpense, setExpense] = useState<Expense>(),
+    [editPlan, setPlan] = useState<Plan>(),
+    [manual, setManual] = useState(""),
+    [upload, setUpload] = useState("");
+  async function load() {
+    const res = await fetch("/api/admin", { cache: "no-store" });
+    const v = await res.json();
+    if (!res.ok) throw Error(v.error);
+    setData(v);
+  }
+  useEffect(() => {
+    if (!signedIn) return;
+    const refresh = () => load().catch((e) => setErr(e.message));
+    void refresh();
+    const id = setInterval(refresh, 30000);
+    return () => clearInterval(id);
+  }, [signedIn]);
+  async function request(
+    value: Record<string, unknown> | FormData,
+    refresh = true,
+  ) {
+    setBusy(true);
+    setErr("");
+    setNotice("");
+    try {
+      const r = await fetch("/api/admin", {
+        method: "POST",
+        ...(value instanceof FormData
+          ? { body: value }
+          : {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(value),
+            }),
+      });
+      const v = await r.json();
+      if (!r.ok) throw Error(v.error);
+      if (refresh) await load();
+      setNotice("Saved.");
+      return v;
+    } catch (e) {
+      setErr((e as Error).message);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+  function form(handler: (f: FormData) => void | Promise<void>) {
+    return (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      void handler(new FormData(e.currentTarget));
+    };
+  }
+  if (!signedIn)
+    return (
+      <main className="admin-login">
+        <Brand />
+        <form
+          className="panel"
+          onSubmit={form(async (f) => {
+            if (
+              await request(
+                {
+                  action: "login",
+                  email: f.get("email"),
+                  password: f.get("password"),
+                },
+                false,
+              )
+            )
+              router.refresh();
+          })}
+        >
+          <h1>Admin sign in</h1>
+          <label>
+            Email
+            <input name="email" type="email" required autoComplete="username" />
+          </label>
+          <label>
+            Password
+            <input
+              name="password"
+              type="password"
+              required
+              autoComplete="current-password"
+            />
+          </label>
+          <button className="button" disabled={busy}>
+            {busy ? "Signing in…" : "Sign In"}
+          </button>
+          {err && (
+            <p role="alert" className="error">
+              {err}
+            </p>
+          )}
+        </form>
+      </main>
+    );
+  const bookings = data?.bookings ?? [];
+  const today = dateIST(new Date().toISOString());
+  const visible = bookings.filter(
+    (b) =>
+      (!query ||
+        [b.name, b.reference, b.email, b.plan_name].some((v) =>
+          v.toLowerCase().includes(query.toLowerCase()),
+        )) &&
+      (!filter || b.status === filter) &&
+      (!platform || b.platform === platform) &&
+      (!payment || b.payment === payment) &&
+      (!day || dateIST(b.starts_at) === day),
+  );
+  const site = { ...initial, ...data?.site.value };
+  const active = bookings.filter(
+    (b) => !["rejected", "cancelled", "expired", "no-show"].includes(b.status),
+  );
+  const confirmed = active.filter((b) =>
+    ["confirmed", "rescheduled", "ready", "started", "completed"].includes(
+      b.status,
+    ),
+  );
+  const gross = (data?.payments ?? [])
+    .filter((p) => p.amount > 0)
+    .reduce((a, b) => a + b.amount, 0);
+  const refunds = -(data?.payments ?? [])
+    .filter((p) => p.amount < 0)
+    .reduce((a, b) => a + b.amount, 0);
+  const expenses = (data?.expenses ?? [])
+    .filter((e) => e.actual)
+    .reduce((a, b) => a + b.amount, 0);
+  const expected = confirmed.reduce((a, b) => a + b.total, 0);
+  const pendingPayments = confirmed
+    .filter((b) => b.payment === "unpaid")
+    .reduce((a, b) => a + b.total, 0);
+  const calendarStart = new Date((day || today) + "T00:00:00Z");
+  if (view === "monthly") calendarStart.setUTCDate(1);
+  const calendarLength =
+    view === "weekly"
+      ? 7
+      : view === "monthly"
+        ? new Date(
+            Date.UTC(
+              calendarStart.getUTCFullYear(),
+              calendarStart.getUTCMonth() + 1,
+              0,
+            ),
+          ).getUTCDate()
+        : 1;
+  const calendarDates = Array.from({ length: calendarLength }, (_, i) =>
+    view === "timeline"
+      ? ""
+      : new Date(calendarStart.getTime() + i * 86400000)
+          .toISOString()
+          .slice(0, 10),
+  );
+  const reservations = (data?.reservations ?? []).map((r) => {
+    const [start, end] = r.period.slice(1, -1).replaceAll('"', "").split(",");
+    return { ...r, start, end };
+  });
+  const config = site.settings ?? settings;
+  const overrides = (
+    config as typeof settings & {
+      overrides?: Record<string, { open: number; close: number }>;
+    }
+  ).overrides;
+  let available = 0;
+  let reserved = 0;
+  for (
+    let d = new Date(config.start + "T00:00Z");
+    d.toISOString().slice(0, 10) <= config.end;
+    d.setUTCDate(d.getUTCDate() + 1)
+  ) {
+    const key = d.toISOString().slice(0, 10);
+    if (config.closed.includes(key)) continue;
+    const opening = overrides?.[key] ?? config;
+    const midnight = Date.parse(key + "T00:00:00+05:30");
+    const start = midnight + opening.open * 60000;
+    const end = midnight + opening.close * 60000;
+    available += (end - start) / 60000;
+    reserved += reservations.reduce(
+      (minutes, r) =>
+        minutes +
+        Math.max(
+          0,
+          Math.min(end, Date.parse(r.end)) -
+            Math.max(start, Date.parse(r.start)),
+        ) /
+          60000,
+      0,
+    );
+  }
+  const availabilityConflicts = active.filter((b) => {
+    if (Date.parse(b.ends_at) < Date.now()) return false;
+    const date = dateIST(b.starts_at);
+    const opening = overrides?.[date] ?? config;
+    const minute = (d: string) =>
+      new Date(Date.parse(d) + 19800000).getUTCHours() * 60 +
+      new Date(Date.parse(d) + 19800000).getUTCMinutes();
+    const end = minute(b.ends_at) || 1440;
+    return (
+      date < config.start ||
+      date > config.end ||
+      config.closed.includes(date) ||
+      !config[b.platform as "ps5" | "pc"] ||
+      minute(b.starts_at) < opening.open ||
+      end > opening.close
+    );
+  });
+  const booked = active.reduce((a, b) => a + b.minutes, 0);
+  const completedMinutes = bookings
+    .filter((b) => b.status === "completed")
+    .reduce((sum, b) => sum + b.minutes, 0);
+  const metrics = [
+    ["Booking requests", bookings.length],
+    ["Confirmed", confirmed.length],
+    [
+      "Pending",
+      bookings.filter(
+        (b) => b.status === "pending" || b.status === "under review",
+      ).length,
+    ],
+    ["Today", active.filter((b) => dateIST(b.starts_at) === today).length],
+    [
+      "Upcoming",
+      active.filter((b) => Date.parse(b.starts_at) > Date.now()).length,
+    ],
+    ["Completed", bookings.filter((b) => b.status === "completed").length],
+    ["Cancelled", bookings.filter((b) => b.status === "cancelled").length],
+    ["Customers", data?.customers.length ?? 0],
+    ["Booked hours", (booked / 60).toFixed(1)],
+    ["Operating hours", (available / 60).toFixed(1)],
+    ["Unreserved operating hours", ((available - reserved) / 60).toFixed(1)],
+    [
+      "Reserved occupancy",
+      available ? ((reserved / available) * 100).toFixed(1) + "%" : "—",
+    ],
+    ["Collected revenue", money(gross - refunds)],
+    ["Expected revenue", money(expected)],
+    [
+      "Discounts on confirmed bookings",
+      money(confirmed.reduce((sum, b) => sum + b.discount, 0)),
+    ],
+    [
+      "Revenue per completed hour",
+      completedMinutes
+        ? money(Math.round(((gross - refunds) * 60) / completedMinutes))
+        : "—",
+    ],
+    ["Outstanding", money(pendingPayments)],
+    ["Actual expenses", money(expenses)],
+    ["Net profit / loss", money(gross - refunds - expenses)],
+  ];
+  const current = bookings.find((b) => b.id === selected?.id);
+  function go(s: string) {
+    setTab(s);
+    setSelected(undefined);
+    setErr("");
+    setNotice("");
+  }
+  const exportBookings = () =>
+    csv("escape-bookings", [
+      [
+        "Reference",
+        "Name",
+        "Email",
+        "Platform",
+        "Plan",
+        "Start",
+        "End",
+        "Amount (paise)",
+        "Status",
+        "Payment",
+      ],
+      ...visible.map((b) => [
+        b.reference,
+        b.name,
+        b.email,
+        b.platform,
+        b.plan_name,
+        b.starts_at,
+        b.ends_at,
+        b.total,
+        b.status,
+        b.payment,
+      ]),
+    ]);
+  const sectionKey: Record<string, keyof Site> = {
+    Availability: "settings",
+    "Offers and Banners": "offers",
+    Events: "events",
+    "Website Management": "faq",
+    Settings: "policies",
+    Giveaway: "giveaway",
+  };
+  const key = sectionKey[tab];
+  const defaultGiveaway = {
+    enabled: false,
+    permissions: false,
+    opens: "2026-12-21T00:00:00+05:30",
+    closes: "2026-12-27T23:59:00+05:30",
+    rules: "Rules pending review",
+    prize: "One day of PS5 gaming access",
+    announcement: "",
+  };
+  const chart = (title: string, values: [string, number][]) => {
+    const max = Math.max(1, ...values.map(([, v]) => Math.abs(v)));
+    return (
+      <article className="panel chart">
+        <h3>{title}</h3>
+        {values.length ? (
+          values.map(([name, v]) => (
+            <div key={name}>
+              <span>{name}</span>
+              <meter min={0} max={max} value={Math.abs(v)} />
+              <b>{v.toLocaleString("en-IN")}</b>
+            </div>
+          ))
+        ) : (
+          <p>No records yet.</p>
+        )}
+      </article>
+    );
+  };
+  const by = (rows: Booking[], field: (b: Booking) => string) =>
+    Object.entries(
+      rows.reduce<Record<string, number>>((acc, b) => {
+        const k = field(b);
+        acc[k] = (acc[k] || 0) + 1;
+        return acc;
+      }, {}),
+    );
+  const revenueByDay = Object.entries(
+    (data?.payments ?? []).reduce<Record<string, number>>((acc, p) => {
+      const d = dateIST(p.created_at);
+      acc[d] = (acc[d] || 0) + p.amount / 100;
+      return acc;
+    }, {}),
+  );
+  const revenueByPackage = Object.entries(
+    (data?.payments ?? []).reduce<Record<string, number>>((acc, p) => {
+      const plan = bookings.find((b) => b.id === p.booking_id)?.plan_name;
+      if (plan) acc[plan] = (acc[plan] || 0) + p.amount / 100;
+      return acc;
+    }, {}),
+  );
+  return (
+    <main className={"admin-shell " + (collapsed ? "collapsed" : "")}>
+      <aside>
+        <Brand />
+        <nav>
+          {tabs.map(([t, Icon]) => (
+            <button
+              key={t}
+              aria-current={tab === t ? "page" : undefined}
+              onClick={() => go(t)}
+            >
+              <Icon size={18} />
+              <span>{t}</span>
+            </button>
+          ))}
+        </nav>
+      </aside>
+      <div className="admin-main">
+        <div className="admin-top">
+          <button
+            className="icon"
+            aria-label="Toggle navigation"
+            onClick={() => collapse(!collapsed)}
+          >
+            <Menu />
+          </button>
+          <strong>Arena administration</strong>
+          <button
+            className="icon"
+            aria-label="Notifications"
+            onClick={() => go("Notifications")}
+          >
+            <Bell size={18} />
+            {data?.notifications.filter((n) => !n.read).length || ""}
+          </button>
+          <button
+            className="icon"
+            aria-label="Sign out"
+            onClick={async () => {
+              await request({ action: "logout" }, false);
+              router.refresh();
+            }}
+          >
+            <LogOut size={18} />
+          </button>
+        </div>
+        <div className="admin-content">
+          <h1>{tab}</h1>
+          {err && (
+            <p role="alert" className="error">
+              {err}
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="accent">
+              {notice}
+            </p>
+          )}
+          {!data ? (
+            err ? (
+              <button
+                className="button secondary"
+                onClick={() => {
+                  setErr("");
+                  void load().catch((e) => setErr(e.message));
+                }}
+              >
+                Retry Dashboard
+              </button>
+            ) : (
+              <p role="status">Loading dashboard…</p>
+            )
+          ) : (
+            <>
+              {["Overview", "Revenue and Analytics"].includes(tab) && (
+                <>
+                  <div className="metrics">
+                    {metrics.map(([k, v]) => (
+                      <div className="panel" key={k}>
+                        <span>{k}</span>
+                        <strong>{v}</strong>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="actions">
+                    {[
+                      ["Create Booking", "Bookings"],
+                      ["Block Time Slot", "Booking Calendar"],
+                      ["Add Offer", "Offers and Banners"],
+                      ["Start Session", "Live Sessions"],
+                      ["Add Expense", "Expenses"],
+                      ["Edit Availability", "Availability"],
+                    ].map(([label, dest]) => (
+                      <button
+                        key={label}
+                        className="button secondary"
+                        onClick={() => go(dest)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="event-grid">
+                    {chart("Daily revenue (₹)", revenueByDay)}
+                    {chart("Revenue by package (₹)", revenueByPackage)}
+                    {chart(
+                      "Daily bookings",
+                      by(bookings, (b) => dateIST(b.starts_at)),
+                    )}
+                    {chart(
+                      "Most popular packages",
+                      by(bookings, (b) => b.plan_name),
+                    )}
+                    {chart(
+                      "Platform mix",
+                      by(bookings, (b) => b.platform.toUpperCase()),
+                    )}
+                    {chart(
+                      "Peak booking hours (IST)",
+                      by(bookings, (b) =>
+                        new Intl.DateTimeFormat("en-IN", {
+                          hour: "numeric",
+                          timeZone: "Asia/Kolkata",
+                          hour12: false,
+                        }).format(new Date(b.starts_at)),
+                      ),
+                    )}
+                    {chart("Revenue and expenses (₹)", [
+                      ["Receipts", gross / 100],
+                      ["Refunds", refunds / 100],
+                      ["Expenses", expenses / 100],
+                    ])}
+                  </div>
+                  <div className="panel">
+                    <h3>Investment recovery</h3>
+                    <progress
+                      max={500000}
+                      value={Math.max(0, Math.min(500000, gross - refunds))}
+                    />
+                    <p>
+                      {money(gross - refunds)} collected · ₹5,000 recovery
+                      target · ₹8,500 weekly PS5 revenue target · ₹3,500 target
+                      surplus
+                    </p>
+                    <p>
+                      Confirmation rate{" "}
+                      {bookings.length
+                        ? Math.round((confirmed.length / bookings.length) * 100)
+                        : 0}
+                      %
+                    </p>
+                  </div>
+                </>
+              )}
+              {[
+                "Bookings",
+                "Booking Calendar",
+                "Live Sessions",
+                "Payments",
+              ].includes(tab) && (
+                <>
+                  {["Bookings", "Booking Calendar"].includes(tab) && (
+                    <details className="panel">
+                      <summary>Create a manual booking</summary>
+                      <form
+                        onSubmit={form(async (f) => {
+                          const r = await request({
+                            action: "manual",
+                            name: f.get("name"),
+                            email: f.get("email"),
+                            plan: f.get("plan"),
+                            start: local(f.get("start")),
+                            eligible: f.get("eligible") === "on",
+                          });
+                          if (r) setManual(window.location.origin + r.tracking);
+                        })}
+                      >
+                        <label>
+                          Name
+                          <input name="name" required />
+                        </label>
+                        <label>
+                          Email
+                          <input name="email" type="email" required />
+                        </label>
+                        <label>
+                          Package
+                          <select name="plan">
+                            {data.packages
+                              .filter((p) => p.active)
+                              .map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label>
+                          Start (IST)
+                          <input name="start" type="datetime-local" required />
+                        </label>
+                        <label className="check">
+                          <input name="eligible" type="checkbox" required />
+                          Eligibility and terms confirmed with customer
+                        </label>
+                        <button className="button" disabled={busy}>
+                          Create Booking
+                        </button>
+                      </form>
+                      {manual && (
+                        <label>
+                          Private tracking link
+                          <input readOnly value={manual} />
+                        </label>
+                      )}
+                    </details>
+                  )}
+                  {tab === "Booking Calendar" && (
+                    <>
+                      <form
+                        className="panel actions"
+                        onSubmit={form(async (f) => {
+                          await request({
+                            action: "block",
+                            start: local(f.get("start")),
+                            end: local(f.get("end")),
+                            kind: f.get("kind"),
+                          });
+                        })}
+                      >
+                        <label>
+                          From (IST)
+                          <input name="start" required type="datetime-local" />
+                        </label>
+                        <label>
+                          Until (IST)
+                          <input name="end" required type="datetime-local" />
+                        </label>
+                        <label>
+                          Reason
+                          <select name="kind">
+                            <option>blocked</option>
+                            <option>maintenance</option>
+                            <option>giveaway</option>
+                          </select>
+                        </label>
+                        <button className="button" disabled={busy}>
+                          Block Time
+                        </button>
+                      </form>
+                      <div className="actions">
+                        {["daily", "weekly", "monthly", "timeline"].map((v) => (
+                          <button
+                            key={v}
+                            className={
+                              "button " + (view === v ? "" : "secondary")
+                            }
+                            onClick={() => setView(v)}
+                          >
+                            {v}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="calendar-date">
+                        Calendar date
+                        <input
+                          type="date"
+                          value={day || today}
+                          onChange={(e) => setDay(e.target.value)}
+                        />
+                      </label>
+                      <div className={"calendar-admin " + view}>
+                        {calendarDates.map((date) => {
+                          const periods = reservations.filter(
+                            (r) =>
+                              !date ||
+                              (dateIST(r.start) <= date &&
+                                dateIST(
+                                  new Date(Date.parse(r.end) - 1).toISOString(),
+                                ) >= date),
+                          );
+                          return (
+                            <section
+                              className="panel calendar-day"
+                              key={date || "timeline"}
+                            >
+                              <h3>
+                                {date
+                                  ? new Intl.DateTimeFormat("en-IN", {
+                                      weekday: "short",
+                                      day: "numeric",
+                                      month: "short",
+                                      timeZone: "UTC",
+                                    }).format(new Date(date))
+                                  : "All reservations"}
+                              </h3>
+                              {periods.length ? (
+                                periods.map((r) => {
+                                  const b = bookings.find(
+                                    (i) => i.id === r.booking_id,
+                                  );
+                                  return (
+                                    <article
+                                      key={r.id}
+                                      className={
+                                        "panel calendar-entry " +
+                                        (b?.platform || r.kind) +
+                                        (b
+                                          ? " calendar-" +
+                                            b.status.split(" ")[0]
+                                          : "")
+                                      }
+                                    >
+                                      <strong>{b?.reference || r.kind}</strong>
+                                      <p>
+                                        {ist(r.start)} – {ist(r.end)}
+                                      </p>
+                                      {b ? (
+                                        <button
+                                          className="text-link"
+                                          onClick={() => setSelected(b)}
+                                        >
+                                          {b.plan_name} · {b.status}
+                                        </button>
+                                      ) : (
+                                        <button
+                                          className="button secondary"
+                                          disabled={busy}
+                                          onClick={() => {
+                                            if (
+                                              confirm(
+                                                "Release this blocked time?",
+                                              )
+                                            )
+                                              void request({
+                                                action: "unblock",
+                                                id: r.id,
+                                              });
+                                          }}
+                                        >
+                                          Release
+                                        </button>
+                                      )}
+                                    </article>
+                                  );
+                                })
+                              ) : (
+                                <p>No reservations.</p>
+                              )}
+                            </section>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                  <div className="filters">
+                    <input
+                      placeholder="Search bookings"
+                      aria-label="Search bookings"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                    <input
+                      aria-label="Filter by date"
+                      type="date"
+                      value={day}
+                      onChange={(e) => setDay(e.target.value)}
+                    />
+                    <select
+                      aria-label="Filter by status"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                    >
+                      <option value="">All statuses</option>
+                      {[
+                        ...Object.keys(statusActions),
+                        "completed",
+                        "cancelled",
+                        "rejected",
+                        "expired",
+                        "no-show",
+                      ].map((s) => (
+                        <option key={s}>{s}</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by platform"
+                      value={platform}
+                      onChange={(e) => setPlatform(e.target.value)}
+                    >
+                      <option value="">All platforms</option>
+                      <option>ps5</option>
+                      <option>pc</option>
+                    </select>
+                    <select
+                      aria-label="Filter by payment status"
+                      value={payment}
+                      onChange={(e) => setPayment(e.target.value)}
+                    >
+                      <option value="">All payment states</option>
+                      <option>unpaid</option>
+                      <option>received</option>
+                      <option>refunded</option>
+                    </select>
+                    <button
+                      className="button secondary"
+                      onClick={exportBookings}
+                    >
+                      Export CSV
+                    </button>
+                  </div>
+                  {tab === "Payments" && (
+                    <div className="panel">
+                      <h3>Manual payment ledger</h3>
+                      <p>{money(gross - refunds)} net receipts</p>
+                      {data.payments.map((p) => (
+                        <p key={p.created_at + p.booking_id}>
+                          {
+                            bookings.find((b) => b.id === p.booking_id)
+                              ?.reference
+                          }{" "}
+                          · {money(p.amount)} · {ist(p.created_at)}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                  <div className="table">
+                    <table>
+                      <thead>
+                        <tr>
+                          {[
+                            "Reference",
+                            "Customer",
+                            "Session",
+                            "Session time (IST)",
+                            "Created (IST)",
+                            "Amount",
+                            "Status",
+                            "Payment",
+                            "Actions",
+                          ].map((h) => (
+                            <th key={h}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visible
+                          .filter(
+                            (b) =>
+                              tab !== "Live Sessions" ||
+                              [
+                                "confirmed",
+                                "ready",
+                                "rescheduled",
+                                "started",
+                              ].includes(b.status),
+                          )
+                          .map((b) => (
+                            <tr key={b.id}>
+                              <td>{b.reference}</td>
+                              <td>
+                                {b.name}
+                                <br />
+                                <small>{b.email}</small>
+                              </td>
+                              <td>
+                                {b.platform.toUpperCase()} · {b.plan_name} ·{" "}
+                                {b.minutes} min
+                              </td>
+                              <td>
+                                {ist(b.starts_at)}
+                                <br />
+                                {ist(b.ends_at)}
+                                <br />
+                                {b.status === "started" && b.session_end && (
+                                  <SessionTimer end={b.session_end} />
+                                )}
+                              </td>
+                              <td>{ist(b.created_at)}</td>
+                              <td>{money(b.total)}</td>
+                              <td>{b.status}</td>
+                              <td>{b.payment}</td>
+                              <td>
+                                <button
+                                  className="text-link"
+                                  onClick={() => setSelected(b)}
+                                >
+                                  Manage <ArrowRight size={14} />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                    {!visible.length && <p>No matching bookings.</p>}
+                  </div>
+                </>
+              )}
+              {current && (
+                <section className="panel admin-detail">
+                  <h2>{current.reference}</h2>
+                  {current.notes && <p>Customer request: {current.notes}</p>}
+                  <p>
+                    {current.name} · {current.email} · {ist(current.starts_at)}{" "}
+                    – {ist(current.ends_at)}
+                  </p>
+                  <div className="actions">
+                    {[
+                      ...(statusActions[current.status] ?? []),
+                      ...(current.payment === "unpaid"
+                        ? ["received"]
+                        : current.payment === "received"
+                          ? ["refunded"]
+                          : []),
+                    ]
+                      .filter((s) => s !== "rescheduled")
+                      .map((status) => (
+                        <button
+                          className="button secondary"
+                          disabled={busy}
+                          key={status}
+                          onClick={() => {
+                            if (
+                              confirm("Apply booking action: " + status + "?")
+                            )
+                              void request({
+                                action: "booking",
+                                id: current.id,
+                                status,
+                              });
+                          }}
+                        >
+                          {status === "ready"
+                            ? "Check in"
+                            : status === "received"
+                              ? "Record payment"
+                              : status === "refunded"
+                                ? "Record refund"
+                                : status}
+                        </button>
+                      ))}
+                  </div>
+                  {current.status === "started" && current.session_end && (
+                    <>
+                      <SessionTimer end={current.session_end} />
+                      <form
+                        onSubmit={form(async (f) => {
+                          await request({
+                            action: "extend",
+                            id: current.id,
+                            minutes: Number(f.get("minutes")),
+                            charge: validMoney(f.get("charge")),
+                          });
+                        })}
+                      >
+                        <label>
+                          Extra minutes
+                          <input
+                            name="minutes"
+                            type="number"
+                            min="15"
+                            max="720"
+                            step="15"
+                            required
+                          />
+                        </label>
+                        <label>
+                          Approved charge (₹)
+                          <input
+                            name="charge"
+                            type="number"
+                            min="0"
+                            step=".01"
+                            defaultValue="0"
+                            required
+                          />
+                        </label>
+                        <button className="button" disabled={busy}>
+                          Extend Session
+                        </button>
+                      </form>
+                    </>
+                  )}
+                  {statusActions[current.status]?.includes("rescheduled") && (
+                    <form
+                      onSubmit={form(async (f) => {
+                        await request({
+                          action: "booking",
+                          id: current.id,
+                          status: "rescheduled",
+                          start: local(f.get("start")),
+                        });
+                      })}
+                    >
+                      <label>
+                        Reschedule to (IST)
+                        <input name="start" type="datetime-local" required />
+                      </label>
+                      <button className="button" disabled={busy}>
+                        Reschedule
+                      </button>
+                    </form>
+                  )}
+                  <form
+                    key={current.id}
+                    onSubmit={form(async (f) => {
+                      await request({
+                        action: "notes",
+                        id: current.id,
+                        note: f.get("note"),
+                      });
+                    })}
+                  >
+                    <label>
+                      Internal notes
+                      <textarea
+                        name="note"
+                        defaultValue={current.internal_notes || ""}
+                      />
+                    </label>
+                    <button className="button secondary" disabled={busy}>
+                      Save Notes
+                    </button>
+                  </form>
+                  <button
+                    className="text-link"
+                    onClick={() => setSelected(undefined)}
+                  >
+                    Close details
+                  </button>
+                </section>
+              )}
+              {tab === "Customers" && (
+                <>
+                  <button
+                    className="button secondary"
+                    onClick={() =>
+                      csv("escape-customers", [
+                        ["Name", "Email"],
+                        ...data.customers.map((c) => [c.name, c.email]),
+                      ])
+                    }
+                  >
+                    Export CSV
+                  </button>
+                  <div className="event-grid">
+                    {data.customers.map((c) => {
+                      const records = bookings.filter(
+                        (b) => b.email === c.email,
+                      );
+                      const completed = records.filter(
+                        (b) => b.status === "completed",
+                      );
+                      return (
+                        <article className="panel" key={c.id}>
+                          <h3>{c.name}</h3>
+                          <p>{c.email}</p>
+                          <p>
+                            {completed.length} visits ·{" "}
+                            {completed.reduce((a, b) => a + b.minutes, 0) / 60}{" "}
+                            hours ·{" "}
+                            {money(
+                              completed
+                                .filter((b) => b.payment === "received")
+                                .reduce((a, b) => a + b.total, 0),
+                            )}{" "}
+                            paid
+                          </p>
+                          {records.map((b) => (
+                            <button
+                              className="text-link"
+                              key={b.id}
+                              onClick={() => setSelected(b)}
+                            >
+                              {b.reference} · {b.status}
+                            </button>
+                          ))}
+                          <form
+                            onSubmit={form(async (f) => {
+                              await request({
+                                action: "customer note",
+                                id: c.id,
+                                note: f.get("note"),
+                              });
+                            })}
+                          >
+                            <label>
+                              Internal notes
+                              <textarea
+                                name="note"
+                                maxLength={2000}
+                                defaultValue={c.notes || ""}
+                              />
+                            </label>
+                            <button
+                              className="button secondary"
+                              disabled={busy}
+                            >
+                              Save Notes
+                            </button>
+                          </form>
+                          <button
+                            className="text-link"
+                            disabled={busy}
+                            onClick={() => {
+                              if (
+                                confirm(
+                                  "Anonymize this customer and revoke their tracking links?",
+                                )
+                              )
+                                void request({
+                                  action: "customer delete",
+                                  id: c.id,
+                                });
+                            }}
+                          >
+                            Anonymize Customer
+                          </button>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  {!data.customers.length && <p>No customers yet.</p>}
+                </>
+              )}
+              {tab === "Gaming Packages" && (
+                <>
+                  <div className="event-grid">
+                    {data.packages.map((p) => (
+                      <article className="panel" key={p.id}>
+                        <h3>{p.name}</h3>
+                        <p>
+                          {p.platform.toUpperCase()} · {p.minutes} min ·{" "}
+                          {money(p.price)}
+                        </p>
+                        <p>{p.active ? "Active" : "Inactive"}</p>
+                        <button
+                          className="text-link"
+                          onClick={() => setPlan(p)}
+                        >
+                          Edit
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                  <form
+                    className="panel"
+                    key={editPlan?.id || "new"}
+                    onSubmit={form(async (f) => {
+                      if (
+                        await request({
+                          action: "package",
+                          value: {
+                            id: f.get("id"),
+                            name: f.get("name"),
+                            platform: f.get("platform"),
+                            minutes: Number(f.get("minutes")),
+                            price: validMoney(f.get("price")),
+                            discount: validMoney(f.get("discount")),
+                            description: f.get("description") || null,
+                            image: f.get("image") || null,
+                            featured: f.get("featured") || null,
+                            active: f.get("active") === "on",
+                          },
+                        })
+                      )
+                        setPlan(undefined);
+                    })}
+                  >
+                    <h3>{editPlan ? "Edit package" : "Add package"}</h3>
+                    <label>
+                      ID
+                      <input
+                        name="id"
+                        required
+                        pattern="[a-z0-9-]+"
+                        defaultValue={editPlan?.id}
+                        readOnly={!!editPlan}
+                      />
+                    </label>
+                    <label>
+                      Name
+                      <input
+                        name="name"
+                        required
+                        defaultValue={editPlan?.name}
+                      />
+                    </label>
+                    <label>
+                      Platform
+                      <select name="platform" defaultValue={editPlan?.platform}>
+                        <option value="ps5">PS5</option>
+                        <option value="pc">PC</option>
+                      </select>
+                    </label>
+                    <label>
+                      Minutes
+                      <input
+                        name="minutes"
+                        required
+                        type="number"
+                        min="15"
+                        max="720"
+                        step="15"
+                        defaultValue={editPlan?.minutes}
+                      />
+                    </label>
+                    <label>
+                      Price (₹)
+                      <input
+                        name="price"
+                        type="number"
+                        required
+                        min="0"
+                        step=".01"
+                        defaultValue={
+                          editPlan ? editPlan.price / 100 : undefined
+                        }
+                      />
+                    </label>
+                    <label>
+                      Discount (₹)
+                      <input
+                        name="discount"
+                        type="number"
+                        min="0"
+                        step=".01"
+                        defaultValue={(editPlan?.discount ?? 0) / 100}
+                      />
+                    </label>
+                    <label>
+                      Description and restrictions
+                      <textarea
+                        name="description"
+                        maxLength={500}
+                        defaultValue={editPlan?.description ?? ""}
+                      />
+                    </label>
+                    <label>
+                      Package image URL
+                      <input
+                        name="image"
+                        defaultValue={editPlan?.image ?? ""}
+                      />
+                    </label>
+                    <label>
+                      Highlight
+                      <select
+                        name="featured"
+                        defaultValue={editPlan?.featured ?? ""}
+                      >
+                        <option value="">None</option>
+                        <option>recommended</option>
+                        <option>best value</option>
+                      </select>
+                    </label>
+                    <label className="check">
+                      <input
+                        name="active"
+                        type="checkbox"
+                        defaultChecked={editPlan?.active ?? true}
+                      />{" "}
+                      Active
+                    </label>
+                    <button className="button" disabled={busy}>
+                      Save Package
+                    </button>
+                    {editPlan && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() => setPlan(undefined)}
+                      >
+                        Add New
+                      </button>
+                    )}
+                  </form>
+                </>
+              )}
+              {tab === "Expenses" && (
+                <>
+                  <div className="actions">
+                    <button
+                      className="button secondary"
+                      onClick={() =>
+                        csv("escape-expenses", [
+                          [
+                            "Label",
+                            "Category",
+                            "Amount (paise)",
+                            "Date",
+                            "Actual",
+                          ],
+                          ...data.expenses.map((e) => [
+                            e.label,
+                            e.category,
+                            e.amount,
+                            e.date,
+                            e.actual,
+                          ]),
+                        ])
+                      }
+                    >
+                      Export CSV
+                    </button>
+                  </div>
+                  <div className="event-grid">
+                    {data.expenses.map((e) => (
+                      <article className="panel" key={e.id}>
+                        <h3>{e.label}</h3>
+                        <p>
+                          {money(e.amount)} · {e.date} ·{" "}
+                          {e.actual ? "Actual" : "Estimate"}
+                        </p>
+                        <button
+                          className="text-link"
+                          onClick={() => setExpense(e)}
+                        >
+                          Edit
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                  <form
+                    className="panel"
+                    key={editExpense?.id || "new"}
+                    onSubmit={form(async (f) => {
+                      if (
+                        await request({
+                          action: "expense",
+                          id: editExpense?.id,
+                          value: {
+                            label: f.get("label"),
+                            category: f.get("category"),
+                            amount: validMoney(f.get("amount")),
+                            date: f.get("date"),
+                            actual: f.get("actual") === "on",
+                          },
+                        })
+                      )
+                        setExpense(undefined);
+                    })}
+                  >
+                    <h3>{editExpense ? "Edit expense" : "Add expense"}</h3>
+                    <label>
+                      Label
+                      <input
+                        name="label"
+                        required
+                        defaultValue={editExpense?.label}
+                      />
+                    </label>
+                    <label>
+                      Category
+                      <input
+                        name="category"
+                        required
+                        defaultValue={editExpense?.category}
+                      />
+                    </label>
+                    <label>
+                      Amount (₹)
+                      <input
+                        name="amount"
+                        type="number"
+                        min="0"
+                        step=".01"
+                        required
+                        defaultValue={
+                          editExpense ? editExpense.amount / 100 : undefined
+                        }
+                      />
+                    </label>
+                    <label>
+                      Date
+                      <input
+                        name="date"
+                        type="date"
+                        required
+                        defaultValue={editExpense?.date || today}
+                      />
+                    </label>
+                    <label className="check">
+                      <input
+                        name="actual"
+                        type="checkbox"
+                        defaultChecked={editExpense?.actual ?? true}
+                      />{" "}
+                      Actual expense
+                    </label>
+                    <button className="button" disabled={busy}>
+                      Save Expense
+                    </button>
+                    {editExpense && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() => setExpense(undefined)}
+                      >
+                        Add New
+                      </button>
+                    )}
+                  </form>
+                  <details className="panel">
+                    <summary>Estimated starting budget · ₹5,000</summary>
+                    {expenseSeed.map(([n, v]) => (
+                      <p key={n}>
+                        {n} · ₹{v}
+                      </p>
+                    ))}
+                  </details>
+                </>
+              )}
+              {tab === "Custom Requests" && (
+                <>
+                  {data.inbox.map((r) => (
+                    <form
+                      className="panel"
+                      key={r.id}
+                      onSubmit={form(async (f) => {
+                        await request({
+                          action: "inbox",
+                          id: r.id,
+                          status: f.get("status"),
+                          quotation: f.get("quotation")
+                            ? validMoney(f.get("quotation"))
+                            : null,
+                          response: f.get("response"),
+                        });
+                      })}
+                    >
+                      <h3>
+                        {r.kind} ·{" "}
+                        {r.name ||
+                          bookings.find((b) => b.id === r.booking_id)
+                            ?.reference}
+                      </h3>
+                      <p>{r.email}</p>
+                      <p>{r.message}</p>
+                      <label>
+                        Status
+                        <select name="status" defaultValue={r.status}>
+                          {[
+                            "new",
+                            "reviewing",
+                            "quoted",
+                            "accepted",
+                            "scheduled",
+                            "completed",
+                            "rejected",
+                          ].map((s) => (
+                            <option key={s}>{s}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Quotation (₹)
+                        <input
+                          name="quotation"
+                          type="number"
+                          min="0"
+                          step=".01"
+                          defaultValue={
+                            r.quotation === null ? undefined : r.quotation / 100
+                          }
+                        />
+                      </label>
+                      <label>
+                        Admin response
+                        <textarea
+                          name="response"
+                          maxLength={2000}
+                          defaultValue={r.response || ""}
+                        />
+                      </label>
+                      <button className="button" disabled={busy}>
+                        Save Response
+                      </button>
+                    </form>
+                  ))}
+                  {!data.inbox.length && <p>No messages yet.</p>}
+                </>
+              )}
+              {tab === "Notifications" && (
+                <>
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() => request({ action: "read" })}
+                  >
+                    Mark all as read
+                  </button>
+                  {data.notifications.map((n) => (
+                    <p key={n.id}>
+                      {!n.read && "● "}
+                      {n.message} · {ist(n.created_at)}
+                    </p>
+                  ))}
+                  {!data.notifications.length && <p>No notifications yet.</p>}
+                </>
+              )}
+              {tab === "Audit Logs" && (
+                <>
+                  {data.audit.map((a) => (
+                    <p key={a.id}>
+                      {a.action} · {a.target} · {ist(a.created_at)}
+                    </p>
+                  ))}
+                  {!data.audit.length && (
+                    <p>No administrative changes recorded.</p>
+                  )}
+                </>
+              )}
+              {tab === "Availability" && availabilityConflicts.length > 0 && (
+                <div className="panel">
+                  <h3>Bookings outside current availability</h3>
+                  {availabilityConflicts.map((b) => (
+                    <p key={b.id}>
+                      <button
+                        className="text-link"
+                        onClick={() => setSelected(b)}
+                      >
+                        {b.reference} · {ist(b.starts_at)}
+                      </button>
+                    </p>
+                  ))}
+                </div>
+              )}
+              {key && (
+                <>
+                  {tab === "Offers and Banners" && (
+                    <form
+                      className="panel"
+                      onSubmit={form(async (f) => {
+                        const v = await request(f, false);
+                        if (v) setUpload(v.url);
+                      })}
+                    >
+                      <label>
+                        Upload a banner or poster
+                        <input
+                          name="image"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/avif"
+                          required
+                        />
+                      </label>
+                      <button className="button" disabled={busy}>
+                        Upload
+                      </button>
+                      {upload && (
+                        <>
+                          <label>
+                            Image URL
+                            <input readOnly value={upload} />
+                          </label>
+                          <img
+                            className="upload-preview"
+                            src={upload}
+                            alt="Uploaded banner preview"
+                          />
+                        </>
+                      )}
+                    </form>
+                  )}
+                  {tab === "Offers and Banners" ? (
+                    <OfferEditor
+                      initial={site.offers ?? offers}
+                      upload={upload}
+                      busy={busy}
+                      save={(rows) =>
+                        void request({
+                          action: "site",
+                          value: { ...site, offers: rows },
+                        })
+                      }
+                    />
+                  ) : (
+                    <form
+                      className="panel"
+                      key={key}
+                      onSubmit={form(async (f) => {
+                        try {
+                          const v = JSON.parse(String(f.get("json")));
+                          await request({
+                            action: "site",
+                            value: { ...site, [key]: v },
+                          });
+                        } catch {
+                          setErr("Enter valid JSON.");
+                        }
+                      })}
+                    >
+                      <h3>Edit {tab.toLowerCase()}</h3>
+                      <label>
+                        {key === "settings"
+                          ? "Settings (opening and closing minutes from midnight IST)"
+                          : "Content JSON"}
+                        <textarea
+                          className="json"
+                          name="json"
+                          required
+                          defaultValue={JSON.stringify(
+                            site[key] ??
+                              (key === "giveaway" ? defaultGiveaway : {}),
+                            null,
+                            2,
+                          )}
+                        />
+                      </label>
+                      <button className="button" disabled={busy}>
+                        Save Changes
+                      </button>
+                    </form>
+                  )}
+                </>
+              )}
+              {tab === "Giveaway" && (
+                <>
+                  <div className="actions">
+                    <button
+                      className="button secondary"
+                      onClick={() =>
+                        csv("escape-giveaway", [
+                          ["Name", "Email", "Status"],
+                          ...data.entries.map((e) => [
+                            e.name,
+                            e.email,
+                            e.status,
+                          ]),
+                        ])
+                      }
+                    >
+                      Export Entries
+                    </button>
+                    <button
+                      className="button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (confirm("Draw a winner from verified entrants?"))
+                          void request({ action: "draw" });
+                      }}
+                    >
+                      Draw Winner
+                    </button>
+                  </div>
+                  <p>
+                    {data.entries.filter((e) => e.status === "verified").length}{" "}
+                    verified entries
+                  </p>
+                  {data.entries.map((e) => (
+                    <form
+                      className="panel"
+                      key={e.id}
+                      onSubmit={form(async (f) => {
+                        await request({
+                          action: "entry",
+                          id: e.id,
+                          status: f.get("status"),
+                          reason: f.get("reason"),
+                        });
+                      })}
+                    >
+                      <h3>
+                        {e.name} · {e.status}
+                      </h3>
+                      <p>{e.email}</p>
+                      <label>
+                        Review
+                        <select name="status">
+                          <option>verified</option>
+                          <option>disqualified</option>
+                        </select>
+                      </label>
+                      <label>
+                        Reason
+                        <textarea name="reason" defaultValue={e.reason || ""} />
+                      </label>
+                      <button className="button" disabled={busy}>
+                        Save Review
+                      </button>
+                    </form>
+                  ))}
+                  {data.draws.map((d) => (
+                    <article className="panel" key={d.id}>
+                      <h3>
+                        {data.entries.find((e) => e.id === d.entry_id)?.name}
+                      </h3>
+                      <p>
+                        {ist(d.created_at)} ·{" "}
+                        {d.confirmed ? "Confirmed" : "Pending confirmation"}
+                      </p>
+                      {!d.confirmed && (
+                        <form
+                          onSubmit={form(async (f) => {
+                            if (
+                              confirm(
+                                "Confirm the winner and reserve this time?",
+                              )
+                            )
+                              await request({
+                                action: "confirm draw",
+                                id: d.id,
+                                start: local(f.get("start")),
+                                end: local(f.get("end")),
+                              });
+                          })}
+                        >
+                          <label>
+                            Prize access begins (IST)
+                            <input
+                              name="start"
+                              type="datetime-local"
+                              required
+                            />
+                          </label>
+                          <label>
+                            Prize access ends (IST)
+                            <input name="end" type="datetime-local" required />
+                          </label>
+                          <button className="button" disabled={busy}>
+                            Confirm Winner and Reserve Time
+                          </button>
+                        </form>
+                      )}
+                    </article>
+                  ))}
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}

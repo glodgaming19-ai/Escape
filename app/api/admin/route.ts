@@ -1,0 +1,599 @@
+import { randomUUID, createHash, randomBytes } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { admin, authClient, sessionCookie } from "../../../lib/admin";
+import { db, configured } from "../../../lib/db";
+export const dynamic = "force-dynamic";
+const out = (data: unknown, status = 200) =>
+  NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
+const fail = (error: string, status = 400) => out({ error }, status);
+const uuid = z.string().uuid(),
+  iso = z.string().datetime({ offset: true }),
+  date = z.string().date();
+const text = (max = 200) => z.string().trim().min(1).max(max);
+const price = z.number().int().min(0).max(100000000);
+const minute = z.number().int().min(0).max(1440);
+const toggles = z
+  .object({
+    start: date,
+    end: date,
+    open: minute,
+    close: minute,
+    paused: z.boolean(),
+    maintenance: z.boolean().optional(),
+    maxAdvance: z.number().int().min(0).max(730).nullable().optional(),
+    heroImage: z
+      .string()
+      .refine((v) => image.safeParse(v).success)
+      .optional(),
+    pc: z.boolean(),
+    ps5: z.boolean(),
+    buffer: z.number().int().min(0).max(120),
+    closed: z.array(date).max(365),
+    instagram: z
+      .string()
+      .regex(/^https:\/\/(www\.)?instagram\.com\/[a-zA-Z0-9_./]+$/),
+    location: text(300),
+    headline: text(120),
+    announcement: text(150),
+    overrides: z
+      .record(
+        date,
+        z
+          .object({ open: minute, close: minute })
+          .refine((s) => s.open < s.close),
+      )
+      .optional(),
+  })
+  .refine((s) => s.start <= s.end && s.open < s.close);
+const localPath = z.string().regex(/^\/(?!\/)[a-zA-Z0-9?&=._#%/-]*$/);
+const image = z
+  .string()
+  .refine(
+    (v) =>
+      localPath.safeParse(v).success ||
+      (v.startsWith(
+        (process.env.SUPABASE_URL || "invalid") +
+          "/storage/v1/object/public/arena-banners/",
+      ) &&
+        /^https?:\/\//.test(v)),
+  );
+const siteSchema = z.object({
+  settings: toggles.optional(),
+  offers: z
+    .array(
+      z.object({
+        title: text(),
+        text: text(500),
+        image,
+        mobile: image.optional(),
+        button: text(100),
+        href: localPath,
+        active: z.boolean(),
+        start: iso.optional(),
+        end: iso.optional(),
+      }),
+    )
+    .max(40)
+    .optional(),
+  events: z
+    .array(
+      z.object({
+        title: text(),
+        text: text(2000),
+        date: date.optional(),
+        href: localPath,
+        image: image.optional(),
+        start: text().optional(),
+        end: text().optional(),
+        eligibility: text(2000).optional(),
+        rules: text(3000).optional(),
+        participants: z.number().int().positive().optional(),
+        registration: z.boolean().optional(),
+        prize: text(1000).optional(),
+      }),
+    )
+    .max(80)
+    .optional(),
+  faq: z
+    .array(z.tuple([text(), text(3000)]))
+    .max(50)
+    .optional(),
+  policies: z
+    .record(
+      z.enum(["booking", "terms", "cancellation", "privacy", "giveaway"]),
+      text(8000),
+    )
+    .optional(),
+  giveaway: z
+    .object({
+      enabled: z.boolean(),
+      permissions: z.boolean(),
+      opens: iso,
+      closes: iso,
+      rules: text(8000),
+      prize: text(2000),
+      announcement: z.string().max(300),
+    })
+    .refine(
+      (v) =>
+        Date.parse(v.opens) < Date.parse(v.closes) &&
+        (!v.enabled || v.permissions),
+    )
+    .optional(),
+});
+export async function GET() {
+  const user = await admin();
+  if (!user) return fail("Sign in required.", 401);
+  const client = db();
+  const queries = {
+    bookings: client
+      .from("bookings")
+      .select(
+        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,notes,internal_notes,created_at,session_start,session_end",
+      )
+      .order("starts_at", { ascending: false }),
+    reservations: client
+      .from("resource_reservations")
+      .select("*")
+      .order("period"),
+    packages: client.from("gaming_packages").select("*").order("minutes"),
+    customers: client.from("customers").select("*").order("name"),
+    inbox: client
+      .from("inbox")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    expenses: client
+      .from("expenses")
+      .select("*")
+      .order("date", { ascending: false }),
+    payments: client
+      .from("payments")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    notifications: client
+      .from("notifications")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100),
+    audit: client
+      .from("audit_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100),
+    entries: client
+      .from("giveaway_entries")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    draws: client
+      .from("giveaway_draws")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    site: client.from("website_settings").select("value").eq("id", 1).single(),
+  };
+  const all = await Promise.all(
+    Object.entries(queries).map(async ([key, q]) => [key, await q] as const),
+  );
+  if (all.some(([, value]) => value.error))
+    return fail("Dashboard data could not be loaded.", 503);
+  return out(Object.fromEntries(all.map(([key, value]) => [key, value.data])));
+}
+export async function POST(req: NextRequest) {
+  if (!configured() || !process.env.SUPABASE_ANON_KEY)
+    return fail("Configure Supabase to enable admin access.", 503);
+  const origin = req.headers.get("origin");
+  if (
+    !origin ||
+    (origin !== req.nextUrl.origin && origin !== process.env.SITE_URL)
+  )
+    return fail("Invalid origin.", 403);
+  const client = db();
+  if (req.headers.get("content-type")?.startsWith("multipart/form-data")) {
+    const user = await admin();
+    if (!user) return fail("Sign in required.", 401);
+    if (Number(req.headers.get("content-length")) > 4300000)
+      return fail("Maximum upload size is 4 MB.", 413);
+    const f = (await req.formData()).get("image");
+    if (!(f instanceof File) || f.size > 4194304)
+      return fail("Choose an image under 4 MB.");
+    const mime: Record<string, string> = {
+      "image/jpeg": "jpg",
+      "image/png": "png",
+      "image/webp": "webp",
+      "image/avif": "avif",
+    };
+    const bytes = Buffer.from(await f.arrayBuffer());
+    const signature =
+      f.type === "image/jpeg"
+        ? bytes.subarray(0, 3).toString("hex") === "ffd8ff"
+        : f.type === "image/png"
+          ? bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
+          : f.type === "image/webp"
+            ? bytes.toString("ascii", 0, 4) === "RIFF" &&
+              bytes.toString("ascii", 8, 12) === "WEBP"
+            : bytes.toString("ascii", 4, 12) === "ftypavif";
+    if (!mime[f.type] || !signature)
+      return fail("Upload a valid JPEG, PNG, WebP or AVIF.");
+    const path = randomUUID() + "." + mime[f.type];
+    const bucket = client.storage.from("arena-banners");
+    const { error } = await bucket.upload(path, bytes, { contentType: f.type });
+    if (error) return fail("Upload failed.", 503);
+    await client
+      .from("audit_logs")
+      .insert({ actor: user.id, action: "upload", target: path });
+    return out({ url: bucket.getPublicUrl(path).data.publicUrl });
+  }
+  let body;
+  try {
+    const raw = await req.text();
+    if (raw.length > 250000) return fail("Request is too large.", 413);
+    body = JSON.parse(raw);
+  } catch {
+    return fail("Invalid request.");
+  }
+  if (body?.action === "login") {
+    const input = z
+      .object({
+        email: z.string().email().max(254),
+        password: z.string().min(1).max(256),
+      })
+      .safeParse(body);
+    if (!input.success) return fail("Enter your admin credentials.");
+    const key = createHash("sha256")
+      .update("login:" + (req.headers.get("x-vercel-forwarded-for") || "local"))
+      .digest("hex");
+    const attempt = await client.rpc("consume_limit", {
+      p_key: key,
+      p_max: 12,
+    });
+    if (attempt.data !== true)
+      return fail("Too many attempts. Try again later.", 429);
+    const { data, error } = await authClient().auth.signInWithPassword(
+      input.data,
+    );
+    if (error || !data.session || !data.user)
+      return fail("Invalid admin credentials.", 401);
+    const { data: p } = await client
+      .from("profiles")
+      .select("id")
+      .eq("id", data.user.id)
+      .eq("role", "admin")
+      .maybeSingle();
+    if (!p) return fail("Invalid admin credentials.", 401);
+    const response = out({ ok: true });
+    response.cookies.set(sessionCookie, data.session.access_token, {
+      httpOnly: true,
+      sameSite: "strict",
+      secure:
+        process.env.NODE_ENV === "production" &&
+        req.nextUrl.protocol === "https:",
+      path: "/",
+      maxAge: data.session.expires_in,
+    });
+    return response;
+  }
+  if (body?.action === "logout") {
+    const response = out({ ok: true });
+    response.cookies.delete(sessionCookie);
+    return response;
+  }
+  const user = await admin();
+  if (!user) return fail("Sign in required.", 401);
+  let result: { error: { code?: string } | null };
+  let target = "";
+  switch (body?.action) {
+    case "booking": {
+      const b = z
+        .object({
+          id: uuid,
+          status: z.enum([
+            "under review",
+            "confirmed",
+            "rejected",
+            "cancelled",
+            "rescheduled",
+            "ready",
+            "started",
+            "completed",
+            "no-show",
+            "expired",
+            "received",
+            "refunded",
+          ]),
+          start: iso.optional(),
+        })
+        .safeParse(body);
+      if (!b.success || (b.data.status === "rescheduled" && !b.data.start))
+        return fail("Select a valid booking action.");
+      const v = b.data;
+      const r = await client.rpc("arena_admin_booking", {
+        p_id: v.id,
+        p_action: v.status,
+        p_actor: user.id,
+        p_start: v.start ?? null,
+      });
+      return r.error
+        ? fail(
+            r.error.code === "23P01"
+              ? "The requested time overlaps another reservation."
+              : "That action is unavailable for this booking.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    case "extend": {
+      const v = z
+        .object({
+          id: uuid,
+          minutes: z.number().int().min(15).max(720).multipleOf(15),
+          charge: price,
+        })
+        .safeParse(body);
+      if (!v.success)
+        return fail(
+          "Enter a duration in 15-minute increments and an approved charge.",
+        );
+      const r = await client.rpc("arena_extend", {
+        p_id: v.data.id,
+        p_minutes: v.data.minutes,
+        p_charge: v.data.charge,
+        p_actor: user.id,
+      });
+      return r.error
+        ? fail(
+            r.error.code === "23P01"
+              ? "The extension overlaps another reservation."
+              : "The extension is unavailable. Check closing time and payment status.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    case "manual": {
+      const b = z
+        .object({
+          name: text(100),
+          email: z.string().trim().email().max(254),
+          plan: text(48),
+          start: iso,
+          eligible: z.literal(true),
+        })
+        .safeParse(body);
+      if (!b.success)
+        return fail("Enter valid booking details and confirm eligibility.");
+      const v = b.data,
+        key = randomBytes(32).toString("hex");
+      const d = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" })
+        .format(new Date(v.start))
+        .replaceAll("-", "");
+      const ref =
+        "ESC-" + d + "-" + randomBytes(4).toString("hex").toUpperCase();
+      const r = await client.rpc("arena_book", {
+        p_plan: v.plan,
+        p_start: v.start,
+        p_name: v.name,
+        p_email: v.email,
+        p_instagram: "",
+        p_notes: "",
+        p_hash: createHash("sha256").update(key).digest("hex"),
+        p_reference: ref,
+        p_eligible: true,
+      });
+      if (r.error)
+        return fail("This booking cannot be made at the selected time.", 409);
+      await client
+        .from("audit_logs")
+        .insert({ actor: user.id, action: "manual booking", target: ref });
+      return out({ ok: true, tracking: "/track#" + key, reference: ref });
+    }
+    case "block": {
+      const b = z
+        .object({
+          start: iso,
+          end: iso,
+          kind: z.enum(["blocked", "maintenance", "giveaway"]),
+        })
+        .safeParse(body);
+      if (!b.success || Date.parse(b.data.start) >= Date.parse(b.data.end))
+        return fail("End must be after start.");
+      result = await client.from("resource_reservations").insert({
+        period: "[" + b.data.start + "," + b.data.end + ")",
+        kind: b.data.kind,
+      });
+      target = b.data.start;
+      break;
+    }
+    case "unblock": {
+      const id = uuid.safeParse(body.id);
+      if (!id.success) return fail("Invalid reservation.");
+      result = await client
+        .from("resource_reservations")
+        .delete()
+        .eq("id", id.data)
+        .is("booking_id", null);
+      target = id.data;
+      break;
+    }
+    case "package": {
+      const p = z
+        .object({
+          id: z.string().regex(/^[a-z0-9-]{1,48}$/),
+          platform: z.enum(["pc", "ps5"]),
+          name: text(100),
+          minutes: z.number().int().min(15).max(720).multipleOf(15),
+          price,
+          discount: price.default(0),
+          description: z.string().max(500).nullable().default(null),
+          image: image.nullable().default(null),
+          featured: z
+            .enum(["recommended", "best value"])
+            .nullable()
+            .default(null),
+          active: z.boolean(),
+        })
+        .refine((v) => v.discount <= v.price)
+        .safeParse(body.value);
+      if (!p.success) return fail("Invalid plan details.");
+      result = await client.from("gaming_packages").upsert(p.data);
+      target = p.data.id;
+      break;
+    }
+    case "site": {
+      const p = siteSchema.safeParse(body.value);
+      if (!p.success)
+        return fail(
+          "Invalid settings: " +
+            p.error.issues[0].path.join(".") +
+            " " +
+            p.error.issues[0].message,
+        );
+      result = await client
+        .from("website_settings")
+        .update({ value: p.data })
+        .eq("id", 1);
+      target = "website settings";
+      break;
+    }
+    case "expense": {
+      const p = z
+        .object({
+          label: text(150),
+          category: text(100),
+          amount: price,
+          date,
+          actual: z.boolean(),
+        })
+        .safeParse(body.value);
+      const id = z.number().int().positive().optional().safeParse(body.id);
+      if (!p.success || !id.success) return fail("Invalid expense details.");
+      result = id.data
+        ? await client.from("expenses").update(p.data).eq("id", id.data)
+        : await client.from("expenses").insert(p.data);
+      target = p.data.label;
+      break;
+    }
+    case "inbox": {
+      const p = z
+        .object({
+          id: z.number().int().positive(),
+          status: z.enum([
+            "new",
+            "reviewing",
+            "quoted",
+            "accepted",
+            "scheduled",
+            "completed",
+            "rejected",
+          ]),
+          quotation: price.nullable(),
+          response: z.string().max(2000),
+        })
+        .safeParse(body);
+      if (!p.success) return fail("Invalid response.");
+      const { id, ...patch } = p.data;
+      result = await client.from("inbox").update(patch).eq("id", id);
+      target = String(id);
+      break;
+    }
+    case "notes": {
+      const p = z
+        .object({ id: uuid, note: z.string().max(2000) })
+        .safeParse(body);
+      if (!p.success) return fail("Invalid notes.");
+      result = await client
+        .from("bookings")
+        .update({ internal_notes: p.data.note })
+        .eq("id", p.data.id);
+      target = p.data.id;
+      break;
+    }
+    case "customer note": {
+      const p = z
+        .object({ id: uuid, note: z.string().max(2000) })
+        .safeParse(body);
+      if (!p.success) return fail("Invalid notes.");
+      result = await client
+        .from("customers")
+        .update({ notes: p.data.note })
+        .eq("id", p.data.id);
+      target = p.data.id;
+      break;
+    }
+    case "customer delete": {
+      const id = uuid.safeParse(body.id);
+      if (!id.success) return fail("Invalid customer.");
+      const r = await client.rpc("arena_delete_customer", {
+        p_id: id.data,
+        p_actor: user.id,
+      });
+      return r.error
+        ? fail(
+            "Could not remove the customer. Resolve any open bookings first.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    case "read": {
+      result = await client
+        .from("notifications")
+        .update({ read: true })
+        .eq("read", false);
+      break;
+    }
+    case "entry": {
+      const p = z
+        .object({
+          id: uuid,
+          status: z.enum(["verified", "disqualified"]),
+          reason: z.string().max(300),
+        })
+        .safeParse(body);
+      if (
+        !p.success ||
+        (p.data.status === "disqualified" && !p.data.reason.trim())
+      )
+        return fail("Enter a reason for disqualification.");
+      const { id, ...patch } = p.data;
+      result = await client.from("giveaway_entries").update(patch).eq("id", id);
+      target = id;
+      break;
+    }
+    case "draw": {
+      const r = await client.rpc("arena_draw", { p_actor: user.id });
+      return r.error
+        ? fail(
+            "A draw requires an approved giveaway, a closed entry window and verified entries.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    case "confirm draw": {
+      const v = z.object({ id: uuid, start: iso, end: iso }).safeParse(body);
+      if (!v.success || Date.parse(v.data.end) <= Date.parse(v.data.start))
+        return fail("Select the prize reservation period.");
+      const r = await client.rpc("arena_confirm_draw", {
+        p_id: v.data.id,
+        p_start: v.data.start,
+        p_end: v.data.end,
+        p_actor: user.id,
+      });
+      return r.error
+        ? fail(
+            r.error.code === "23P01"
+              ? "The prize period overlaps an existing reservation."
+              : "The draw could not be confirmed.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    default:
+      return fail("Unknown action.", 404);
+  }
+  if (result.error)
+    return result.error.code === "23P01"
+      ? fail("This period overlaps an existing reservation.", 409)
+      : fail("The change could not be saved.", 409);
+  await client
+    .from("audit_logs")
+    .insert({ actor: user.id, action: body.action, target });
+  return out({ ok: true });
+}
