@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { CustomBooking } from "../../components/custom-booking";
+import { checkoutMode } from "../../lib/checkout";
 import { content } from "../../lib/db";
 import {
   Shell,
@@ -13,7 +15,7 @@ import { PlatformCards, GiveawayCountdown } from "../../components/ui";
 import { Booking, Tracking, Enquiry } from "../../components/booking";
 type Props = {
   params: Promise<{ section: string }>;
-  searchParams: Promise<{ plan?: string; date?: string }>;
+  searchParams: Promise<{ plan?: string; date?: string; mode?: string }>;
 };
 const names: Record<string, string> = {
   gaming: "Gaming experiences",
@@ -76,13 +78,34 @@ export default async function Section({ params, searchParams }: Props) {
       {section === "events" && <EventSection data={data} />}
       {section === "book" && (
         <section className="section wrap">
-          <Booking
-            plans={data.plans}
-            config={data.settings}
-            online={data.online}
-            initialPlan={q.plan}
-            initialDate={q.date}
-          />
+          <nav className="booking-modes" aria-label="Booking type">
+            <Link
+              className={q.mode === "custom" ? "button secondary" : "button"}
+              aria-current={q.mode === "custom" ? undefined : "page"}
+              href="/book"
+            >
+              Standard Booking
+            </Link>
+            <Link
+              className={q.mode === "custom" ? "button" : "button secondary"}
+              aria-current={q.mode === "custom" ? "page" : undefined}
+              href="/book?mode=custom"
+            >
+              Custom Session
+            </Link>
+          </nav>
+          {q.mode === "custom" ? (
+            <CustomBooking online={data.online} />
+          ) : (
+            <Booking
+              plans={data.plans}
+              config={data.settings}
+              online={data.online}
+              checkoutEnabled={checkoutMode() !== "none"}
+              initialPlan={q.plan}
+              initialDate={q.date}
+            />
+          )}
         </section>
       )}
       {section === "track" && (
@@ -108,14 +131,16 @@ export default async function Section({ params, searchParams }: Props) {
                 Instagram · @itz._gg_
               </a>
             </div>
-            <Enquiry kind="contact" />
+            <Enquiry />
             <div id="custom">
               <Heading
                 label="SPECIAL ARRANGEMENTS"
                 title="Request a custom package"
                 description="Ask about extra gaming time, controllers, multiplayer or other games. Availability and quotes are confirmed individually."
               />
-              <Enquiry kind="custom" />
+              <Link className="button" href="/book?mode=custom">
+                Build a Custom Session
+              </Link>
             </div>
           </section>
           <Faq data={data} />
@@ -131,9 +156,9 @@ export default async function Section({ params, searchParams }: Props) {
             cancellation:
               "Use the tracking page to request cancellation or rescheduling. Approval depends on availability and the circumstances of the booking. Contact the arena about late arrivals, no-shows and refunds.",
             privacy:
-              "We collect the details needed to review and manage session requests. Keep your tracking link private. Contact Escape to ask about access or deletion.",
+              "We use your name, mobile number and email to manage your booking and contact you about it. Keep your tracking link private. Contact Escape to ask about access or deletion.",
             giveaway:
-              "Free entry when registration opens. Eligibility, prize arrangements and draw rules will be published before entries open.",
+              "Complete at least 30 minutes of play, then open your private booking link to enter when registration is open. Eligibility, prize arrangements and draw rules will be published before entries open.",
             ...extra.policies,
           }).map(([key, body]) => (
             <article key={key} id={key}>
@@ -159,7 +184,8 @@ export default async function Section({ params, searchParams }: Props) {
               />
             )}
             <p>
-              Free entry when registration opens.{" "}
+              Complete at least 30 minutes of play, then open your private
+              booking link to enter when registration is open.{" "}
               <Link className="text-link" href="/policies#giveaway">
                 Giveaway terms
               </Link>
@@ -180,7 +206,9 @@ export default async function Section({ params, searchParams }: Props) {
               extra.giveaway.rules &&
               Date.parse(extra.giveaway.opens) <= Date.now() &&
               Date.now() < Date.parse(extra.giveaway.closes) && (
-                <Enquiry kind="giveaway" />
+                <Link className="button" href="/track">
+                  Open Booking Tracker
+                </Link>
               )}
           </article>
         </section>

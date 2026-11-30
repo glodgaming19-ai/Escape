@@ -2,7 +2,9 @@ import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { admin, authClient, sessionCookie } from "../../../lib/admin";
-import { db, configured } from "../../../lib/db";
+import { db, configured, localMode } from "../../../lib/db";
+import { localSignIn } from "../../../lib/local-data";
+import { allowedOrigin } from "../../../lib/request-origin";
 export const dynamic = "force-dynamic";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -126,11 +128,12 @@ export async function GET() {
   const user = await admin();
   if (!user) return fail("Sign in required.", 401);
   const client = db();
+  await client.rpc("arena_expire_checkout");
   const queries = {
     bookings: client
       .from("bookings")
       .select(
-        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,notes,internal_notes,created_at,session_start,session_end",
+        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end",
       )
       .order("starts_at", { ascending: false }),
     reservations: client
@@ -179,14 +182,9 @@ export async function GET() {
   return out(Object.fromEntries(all.map(([key, value]) => [key, value.data])));
 }
 export async function POST(req: NextRequest) {
-  if (!configured() || !process.env.SUPABASE_ANON_KEY)
+  if (!configured() || (!localMode() && !process.env.SUPABASE_ANON_KEY))
     return fail("Configure Supabase to enable admin access.", 503);
-  const origin = req.headers.get("origin");
-  if (
-    !origin ||
-    (origin !== req.nextUrl.origin && origin !== process.env.SITE_URL)
-  )
-    return fail("Invalid origin.", 403);
+  if (!allowedOrigin(req, true)) return fail("Invalid origin.", 403);
   const client = db();
   if (req.headers.get("content-type")?.startsWith("multipart/form-data")) {
     const user = await admin();
@@ -248,27 +246,33 @@ export async function POST(req: NextRequest) {
     });
     if (attempt.data !== true)
       return fail("Too many attempts. Try again later.", 429);
-    const { data, error } = await authClient().auth.signInWithPassword(
-      input.data,
-    );
-    if (error || !data.session || !data.user)
-      return fail("Invalid admin credentials.", 401);
-    const { data: p } = await client
-      .from("profiles")
-      .select("id")
-      .eq("id", data.user.id)
-      .eq("role", "admin")
-      .maybeSingle();
-    if (!p) return fail("Invalid admin credentials.", 401);
+    let session;
+    if (localMode()) {
+      session = await localSignIn(input.data.email, input.data.password);
+    } else {
+      const { data, error } = await authClient().auth.signInWithPassword(
+        input.data,
+      );
+      if (!error && data.session && data.user) {
+        const { data: profile } = await client
+          .from("profiles")
+          .select("id")
+          .eq("id", data.user.id)
+          .eq("role", "admin")
+          .maybeSingle();
+        if (profile) session = data.session;
+      }
+    }
+    if (!session) return fail("Invalid admin credentials.", 401);
     const response = out({ ok: true });
-    response.cookies.set(sessionCookie, data.session.access_token, {
+    response.cookies.set(sessionCookie, session.access_token, {
       httpOnly: true,
       sameSite: "strict",
       secure:
         process.env.NODE_ENV === "production" &&
         req.nextUrl.protocol === "https:",
       path: "/",
-      maxAge: data.session.expires_in,
+      maxAge: session.expires_in,
     });
     return response;
   }
@@ -282,6 +286,43 @@ export async function POST(req: NextRequest) {
   let result: { error: { code?: string } | null };
   let target = "";
   switch (body?.action) {
+    case "review upi": {
+      const input = z
+        .object({
+          id: uuid,
+          approved: z.boolean(),
+          received: price.optional(),
+          reference: z
+            .string()
+            .regex(/^\d{12}$/)
+            .optional(),
+        })
+        .safeParse(body);
+      if (
+        !input.success ||
+        (input.data.approved &&
+          (input.data.received === undefined || !input.data.reference))
+      )
+        return fail(
+          "Enter the amount and 12-digit UTR from the received bank transaction.",
+        );
+      const v = input.data;
+      const { error } = await client.rpc("arena_review_upi", {
+        p_id: v.id,
+        p_actor: user.id,
+        p_approved: v.approved,
+        p_amount: v.received ?? null,
+        p_reference: v.reference ?? null,
+      });
+      return error
+        ? fail(
+            error.code === "23505"
+              ? "This UTR was already verified for another booking."
+              : "The amount, UTR or booking status does not match.",
+            409,
+          )
+        : out({ ok: true });
+    }
     case "booking": {
       const b = z
         .object({

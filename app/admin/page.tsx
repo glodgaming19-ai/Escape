@@ -1,5 +1,5 @@
 import { admin } from "../../lib/admin";
-import { content } from "../../lib/db";
+import { content, localMode } from "../../lib/db";
 import { Dashboard } from "../../components/admin";
 export const dynamic = "force-dynamic";
 export const metadata = {
@@ -8,12 +8,13 @@ export const metadata = {
 };
 export default async function Page() {
   const user = await admin();
-  const data = user ? await content() : null;
+  const data = user || localMode() ? await content() : null;
   return (
     <Dashboard
       signedIn={!!user}
+      localPreview={localMode()}
       initial={
-        data
+        user && data
           ? {
               settings: data.settings,
               offers: data.offers,

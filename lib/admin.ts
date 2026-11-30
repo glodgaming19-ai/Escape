@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
-import { db, configured } from "./db";
+import { db, configured, localMode } from "./db";
+import { localUser } from "./local-data";
 import { createClient } from "@supabase/supabase-js";
 export const sessionCookie = "escape_admin";
 export function authClient() {
@@ -13,6 +14,7 @@ export async function admin() {
   if (!configured()) return null;
   const token = (await cookies()).get(sessionCookie)?.value;
   if (!token) return null;
+  if (localMode()) return localUser(token);
   const client = db();
   const { data } = await client.auth.getUser(token);
   if (!data.user) return null;

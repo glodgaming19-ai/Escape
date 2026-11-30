@@ -1,13 +1,25 @@
 import { createClient } from "@supabase/supabase-js";
 import { plans, settings, offers, events, faq, type Plan } from "./content";
-export const configured = () =>
+import { localFetch } from "./local-data";
+const hosted = () =>
   Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+export const localMode = () =>
+  process.env.NODE_ENV === "development" &&
+  !process.env.SUPABASE_URL &&
+  !process.env.SUPABASE_SERVICE_ROLE_KEY;
+export const configured = () => hosted() || localMode();
 export function db() {
   if (!configured()) throw new Error("Booking database is not configured.");
+  const auth = { persistSession: false, autoRefreshToken: false };
+  if (localMode())
+    return createClient("https://escape-local.invalid", "local-development", {
+      auth,
+      global: { fetch: localFetch },
+    });
   return createClient(
     process.env.SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth: { persistSession: false, autoRefreshToken: false } },
+    { auth },
   );
 }
 export async function content() {

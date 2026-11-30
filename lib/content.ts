@@ -116,7 +116,7 @@ export const offers = [
   },
   {
     title: "Win a PS5 + GTA VI for one full day",
-    text: "One-day gaming access. Registration is closed pending approval.",
+    text: "One-day gaming access. Participants must complete at least 30 minutes of play.",
     button: "View Event Details",
     href: "/giveaway",
     image: "/prize.webp",
@@ -162,7 +162,7 @@ export const events: ArenaEvent[] = [
   },
   {
     title: "Lucky Winner Giveaway",
-    text: "A chance to win one day of gaming access. Registration is closed pending approval.",
+    text: "A chance to win one day of gaming access. Participants must complete at least 30 minutes of play.",
     href: "/giveaway",
     image: "/prize.webp",
     registration: false,
@@ -223,10 +223,13 @@ export const money = (paise: number) =>
     currency: "INR",
     maximumFractionDigits: paise % 100 ? 2 : 0,
   }).format(paise / 100);
-export const duration = (minutes: number) =>
-  minutes < 60
-    ? minutes + " min"
-    : minutes / 60 + " " + (minutes === 60 ? "hour" : "hours");
+export function duration(minutes: number) {
+  if (minutes < 60) return minutes + " min";
+  const hours = Math.floor(minutes / 60);
+  const remaining = minutes % 60;
+  if (!remaining) return hours + (hours === 1 ? " hour" : " hours");
+  return hours + " hr " + remaining + " min";
+}
 export const ist = (date: string) =>
   new Intl.DateTimeFormat("en-IN", {
     dateStyle: "medium",

@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, configured } from "../../../lib/db";
+import { checkoutMode, paymentInstructions } from "../../../lib/checkout";
+import { addOns, phone } from "../../../lib/customer-details";
+import { allowedOrigin } from "../../../lib/request-origin";
 export const dynamic = "force-dynamic";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const token = z.string().regex(/^[a-f0-9]{64}$/);
@@ -16,7 +19,7 @@ const email = z
   .transform((v) => v.toLowerCase());
 const detail = z.string().trim().min(5).max(2000);
 const safeFields =
-  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at";
+  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,session_start,session_end";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
@@ -50,6 +53,7 @@ export async function GET(req: NextRequest) {
     if (!input.success) return fail("Select a valid date and plan.");
     if (!(await limit(req, "slots", 180)))
       return fail("Please try again in a few minutes.", 429);
+    await db().rpc("arena_expire_checkout");
     const { data, error } = await db().rpc("arena_slots", {
       p_day: input.data.date,
       p_plan: input.data.plan,
@@ -73,6 +77,7 @@ export async function GET(req: NextRequest) {
     if (!(await limit(req, "days", 60)))
       return fail("Please try again in a few minutes.", 429);
     const { first, last, plan } = input.data;
+    await db().rpc("arena_expire_checkout");
     const { data, error } = await db().rpc("arena_days", {
       p_first: first,
       p_last: last,
@@ -84,13 +89,7 @@ export async function GET(req: NextRequest) {
 }
 export async function POST(req: NextRequest) {
   if (!configured()) return fail("This form is temporarily unavailable.", 503);
-  const origin = req.headers.get("origin");
-  if (
-    origin &&
-    origin !== req.nextUrl.origin &&
-    origin !== process.env.SITE_URL
-  )
-    return fail("Invalid origin.", 403);
+  if (!allowedOrigin(req)) return fail("Invalid origin.", 403);
   const raw = await req.text();
   if (raw.length > 10000) return fail("Request is too large.", 413);
   let body;
@@ -101,9 +100,15 @@ export async function POST(req: NextRequest) {
   }
   const action = body?.action;
   if (
-    !["book", "track", "change", "contact", "custom", "giveaway"].includes(
-      action,
-    )
+    ![
+      "book",
+      "track",
+      "change",
+      "contact",
+      "custom",
+      "giveaway",
+      "payment",
+    ].includes(action)
   )
     return fail("Unknown action.", 404);
   if (!(await limit(req, action, action === "track" ? 30 : 8)))
@@ -117,6 +122,7 @@ export async function POST(req: NextRequest) {
         expected: z.number().int().min(0).max(100000000),
         name,
         email,
+        phone,
         instagram: z.string().trim().max(50),
         notes: z.string().trim().max(2000),
         eligible: z.literal(true),
@@ -137,11 +143,13 @@ export async function POST(req: NextRequest) {
       .replaceAll("-", "");
     const reference =
       "ESC-" + localDay + "-" + randomBytes(4).toString("hex").toUpperCase();
-    const { data: created, error } = await client.rpc("arena_book", {
+    const { data: created, error } = await client.rpc("arena_book_checkout", {
       p_plan: v.plan,
       p_start: v.start,
       p_name: v.name,
       p_email: v.email,
+      p_phone: v.phone,
+      p_payment_required: checkoutMode() !== "none",
       p_instagram: v.instagram,
       p_notes: v.notes,
       p_hash: hash(key),
@@ -165,15 +173,98 @@ export async function POST(req: NextRequest) {
             400,
           );
     const row = Array.isArray(created) ? created[0] : created;
-    if (!row) return out({ booking: (await tracked(key)).data, key }, 201);
+    if (!row) return fail("Could not read the new booking.", 503);
     const booking = Object.fromEntries(
       safeFields.split(",").map((field) => [field, row[field]]),
     );
-    return out({ booking, key }, 201);
+    const checkout = row.payment_required
+      ? await paymentInstructions(row.total, row.reference)
+      : null;
+    return out({ booking, key, checkout }, 201);
+  }
+  if (action === "payment" || action === "giveaway") {
+    const key = token.safeParse(body.key);
+    if (!key.success) return fail("Use your private booking link to continue.");
+    if (action === "payment") {
+      const reference = z
+        .string()
+        .trim()
+        .regex(/^\d{12}$/)
+        .safeParse(body.reference);
+      if (!reference.success)
+        return fail("Enter the 12-digit UPI reference (UTR).");
+      const { error } = await client.rpc("arena_submit_upi", {
+        p_hash: hash(key.data),
+        p_reference: reference.data,
+      });
+      return error
+        ? fail(
+            "This payment can no longer be submitted. Check your booking status and contact Escape if you already paid.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    if (body.eligible !== true) return fail("Accept the giveaway rules first.");
+    const { error } = await client.rpc("arena_enter_after_play", {
+      p_hash: hash(key.data),
+    });
+    if (!error) return out({ ok: true }, 201);
+    if (error.code === "42501")
+      return fail(
+        "Finish at least 30 minutes in a completed session before entering.",
+        403,
+      );
+    if (error.code === "22023")
+      return fail("Giveaway registration is closed.", 403);
+    if (error.code === "23505")
+      return fail("Your giveaway entry is already on file.", 409);
+    return fail("Could not save the giveaway entry.", 503);
+  }
+  if (action === "custom") {
+    const input = z
+      .object({
+        name,
+        email,
+        phone,
+        platform: z.enum(["ps5", "pc"]),
+        game: z.string().trim().min(1).max(100),
+        minutes: z.number().int().min(15).max(720).multipleOf(15),
+        addons: z.array(z.enum(addOns)).max(addOns.length),
+        preferred: day.optional(),
+        notes: z.string().trim().max(1500),
+        website: z.literal("").default(""),
+      })
+      .safeParse(body);
+    if (!input.success)
+      return fail(
+        "Check your contact information, platform, game and duration.",
+      );
+    const {
+      name: customer,
+      email: address,
+      phone: number,
+      notes,
+      website: _,
+      ...request
+    } = input.data;
+    const { error } = await client.from("inbox").insert({
+      kind: "custom",
+      name: customer,
+      email: address,
+      phone: number,
+      message: notes || "Custom gaming session",
+      custom_details: request,
+    });
+    if (error) return fail("Could not save the request.", 503);
+    await client
+      .from("notifications")
+      .insert({ message: "New custom session request" });
+    return out({ ok: true }, 201);
   }
   if (action === "track" || action === "change") {
     const input = token.safeParse(body.key);
     if (!input.success) return fail("Enter a valid tracking key.");
+    await client.rpc("arena_expire_checkout");
     const { data, error } = await tracked(input.data);
     if (error) return fail("Could not load this booking.", 503);
     if (!data) return fail("Booking not found.", 404);
@@ -218,8 +309,17 @@ export async function POST(req: NextRequest) {
         .eq("booking_id", data.id)
         .order("created_at"),
     ]);
+    const payable =
+      data.payment_required &&
+      data.payment === "unpaid" &&
+      ["pending", "under review"].includes(data.status) &&
+      data.upi_state !== "submitted" &&
+      Date.parse(data.checkout_expires_at) > Date.now();
     return out({
       booking: data,
+      checkout: payable
+        ? await paymentInstructions(data.total, data.reference)
+        : null,
       history: history.data ?? [],
       requests: requests.data ?? [],
     });
@@ -233,30 +333,13 @@ export async function POST(req: NextRequest) {
     })
     .safeParse(body);
   if (!input.success) return fail("Check your name, email and message.");
-  if (action === "giveaway") {
-    if (body.eligible !== true)
-      return fail("Confirm the giveaway rules and eligibility.");
-    const { error } = await client.rpc("arena_enter", {
-      p_name: input.data.name,
-      p_email: input.data.email,
-    });
-    if (error)
-      return error.code === "23505"
-        ? fail("An entry already exists for this address.", 409)
-        : error.code === "22023"
-          ? fail("Giveaway registration is closed.", 403)
-          : fail("Could not save your entry.", 503);
-  } else {
-    const { error } = await client.from("inbox").insert({
-      kind: action,
-      name: input.data.name,
-      email: input.data.email,
-      message: input.data.message,
-    });
-    if (error) return fail("Could not save your message.", 503);
-    await client
-      .from("notifications")
-      .insert({ message: "New " + action + " request" });
-  }
+  const { error } = await client.from("inbox").insert({
+    kind: "contact",
+    name: input.data.name,
+    email: input.data.email,
+    message: input.data.message,
+  });
+  if (error) return fail("Could not save your message.", 503);
+  await client.from("notifications").insert({ message: "New contact request" });
   return out({ ok: true }, 201);
 }

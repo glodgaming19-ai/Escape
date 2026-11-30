@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { CheckoutCard, type CheckoutDetails } from "./checkout-card";
 import {
   ArrowRight,
   CalendarDays,
@@ -27,6 +28,11 @@ type Receipt = {
   ends_at: string;
   status: string;
   payment: string;
+  payment_required: boolean;
+  checkout_expires_at: string;
+  upi_state: string | null;
+  session_start: string | null;
+  session_end: string | null;
 };
 export async function send(payload: Record<string, unknown>) {
   const res = await fetch("/api/arena", {
@@ -75,12 +81,14 @@ export function Booking({
   plans,
   config,
   online,
+  checkoutEnabled,
   initialPlan,
   initialDate,
 }: {
   plans: Plan[];
   config: typeof settings;
   online: boolean;
+  checkoutEnabled: boolean;
   initialPlan?: string;
   initialDate?: string;
 }) {
@@ -97,10 +105,15 @@ export function Booking({
     [days, setDays] = useState<Record<string, boolean>>({});
   const [error, setError] = useState(""),
     [loading, setLoading] = useState(false),
-    [receipt, setReceipt] = useState<{ booking: Receipt; key: string }>();
+    [receipt, setReceipt] = useState<{
+      booking: Receipt;
+      key: string;
+      checkout: CheckoutDetails | null;
+    }>();
   const [customer, setCustomer] = useState({
     name: "",
     email: "",
+    phone: "",
     instagram: "",
     notes: "",
     eligible: false,
@@ -213,12 +226,36 @@ export function Booking({
     return (
       <div className="panel booking-panel">
         <CheckCircle2 className="accent" size={36} />
-        <h2>Booking request submitted</h2>
+        <h2>
+          {receipt.checkout
+            ? "Complete your booking"
+            : "Booking request submitted"}
+        </h2>
         <p>
-          Pending admin approval. Save this private tracking link to check your
-          booking later.
+          {receipt.booking.upi_state === "submitted"
+            ? "Payment reference received. Escape will verify the transfer before confirming."
+            : "Save this private tracking link to check your booking later."}
         </p>
         <Summary b={receipt.booking} />
+        {receipt.checkout && (
+          <CheckoutCard
+            details={receipt.checkout}
+            total={receipt.booking.total}
+            expires={receipt.booking.checkout_expires_at}
+            submit={async (reference) => {
+              await send({ action: "payment", key: receipt.key, reference });
+              setReceipt({
+                ...receipt,
+                checkout: null,
+                booking: {
+                  ...receipt.booking,
+                  upi_state: "submitted",
+                  status: "under review",
+                },
+              });
+            }}
+          />
+        )}
         <div className="actions">
           <Link className="button" href={"/track#" + receipt.key}>
             Track Booking
@@ -272,6 +309,25 @@ export function Booking({
           </li>
         ))}
       </ol>
+      {selected && step >= 2 && step < 5 && (
+        <div className="booking-cart">
+          <div>
+            <span>YOUR BOOKING</span>
+            <strong>
+              {selected.name} · {duration(selected.minutes)}
+            </strong>
+            {slot && (
+              <small>
+                {ist(slot.starts_at)} – {time(slot.ends_at)} IST
+              </small>
+            )}
+          </div>
+          <strong>{money(planTotal(selected))}</strong>
+          <button type="button" className="text-link" onClick={() => go(1)}>
+            Change plan
+          </button>
+        </div>
+      )}
       {step === 0 && (
         <>
           <h2>Select your platform</h2>
@@ -445,6 +501,22 @@ export function Booking({
             />
           </label>
           <label>
+            Mobile number
+            <input
+              required
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              maxLength={25}
+              pattern="(?:\+91[ ]?|91[ ]?)?[6-9][0-9]{9}"
+              placeholder="10-digit Indian mobile number"
+              value={customer.phone}
+              onChange={(e) =>
+                setCustomer({ ...customer, phone: e.target.value })
+              }
+            />
+          </label>
+          <label>
             Instagram username (optional)
             <input
               maxLength={50}
@@ -531,11 +603,16 @@ export function Booking({
             <dd>{money(planTotal(selected))}</dd>
           </dl>
           <p>
-            Online payment is unavailable. Your request will be unpaid and
-            pending confirmation.
+            {checkoutEnabled && planTotal(selected) > 0
+              ? "Continue to checkout to hold this slot and review the payment instructions."
+              : "Your request will be unpaid and pending confirmation."}
           </p>
           <button className="button" disabled={loading} onClick={submit}>
-            {loading ? "Submitting…" : "Submit Booking Request"}
+            {loading
+              ? "Reserving…"
+              : checkoutEnabled && planTotal(selected) > 0
+                ? "Continue to Checkout"
+                : "Submit Booking Request"}
           </button>
         </>
       )}
@@ -560,6 +637,7 @@ export function Tracking() {
   const [key, setKey] = useState(""),
     [result, setResult] = useState<{
       booking: Receipt;
+      checkout: CheckoutDetails | null;
       history: { status: string; created_at: string }[];
       requests: { kind: string; status: string; created_at: string }[];
     }>(),
@@ -616,6 +694,68 @@ export function Tracking() {
       {result && (
         <>
           <Summary b={result.booking} />
+          {result.checkout && (
+            <CheckoutCard
+              details={result.checkout}
+              total={result.booking.total}
+              expires={result.booking.checkout_expires_at}
+              submit={async (reference) => {
+                await send({
+                  action: "payment",
+                  key: key.trim().split("#").at(-1),
+                  reference,
+                });
+                setNotice("Payment reference submitted for verification.");
+                await lookup(key);
+              }}
+            />
+          )}
+          {result.booking.upi_state === "submitted" && (
+            <p>
+              Payment reference submitted. Your booking is awaiting
+              verification.
+            </p>
+          )}
+          {result.booking.upi_state === "rejected" && (
+            <p>
+              Escape couldn’t verify the reference. Check your UPI history
+              before resubmitting or contact the arena if you already paid.
+            </p>
+          )}
+          {result.booking.status === "completed" && (
+            <form
+              className="panel"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setError("");
+                setNotice("");
+                setBusy(true);
+                try {
+                  await send({
+                    action: "giveaway",
+                    key: key.trim().split("#").at(-1),
+                    eligible: true,
+                  });
+                  setNotice("You’re entered in the giveaway.");
+                } catch (error) {
+                  setError((error as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <h3>Lucky Winner Giveaway</h3>
+              <p>Entry requires at least 30 minutes of completed play.</p>
+              <label className="check">
+                <input required type="checkbox" /> I accept the{" "}
+                <Link href="/giveaway">giveaway rules</Link>.
+              </label>
+              <button className="button secondary" disabled={busy}>
+                Enter Giveaway
+              </button>
+            </form>
+          )}
+
           <h3>Status history</h3>
           <ol>
             {result.history.map((h, i) => (
@@ -689,39 +829,32 @@ export function Tracking() {
     </div>
   );
 }
-export function Enquiry({ kind }: { kind: "contact" | "custom" | "giveaway" }) {
-  const [busy, setBusy] = useState(false),
-    [notice, setNotice] = useState(""),
-    [error, setError] = useState("");
+export function Enquiry() {
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   return (
     <form
       className="panel"
       onSubmit={async (e) => {
         e.preventDefault();
         const form = e.currentTarget;
-        const f = new FormData(form);
+        const fields = new FormData(form);
         setBusy(true);
         setError("");
         setNotice("");
         try {
           await send({
-            action: kind,
-            name: f.get("name"),
-            email: f.get("email"),
-            message: [f.get("subject"), f.get("message")]
-              .filter(Boolean)
-              .join("\n"),
-            website: f.get("website"),
-            eligible: f.get("eligible") === "on",
+            action: "contact",
+            name: fields.get("name"),
+            email: fields.get("email"),
+            message: fields.get("message"),
+            website: fields.get("website"),
           });
           form.reset();
-          setNotice(
-            kind === "giveaway"
-              ? "Entry submitted for verification."
-              : "Your message has been sent.",
-          );
-        } catch (err) {
-          setError((err as Error).message);
+          setNotice("Your message has been sent.");
+        } catch (error) {
+          setError((error as Error).message);
         } finally {
           setBusy(false);
         }
@@ -736,32 +869,18 @@ export function Enquiry({ kind }: { kind: "contact" | "custom" | "giveaway" }) {
         <input name="email" type="email" required maxLength={254} />
       </label>
       <label>
-        {kind === "custom" ? "Requested service" : "Subject"}
-        <input name="subject" required maxLength={100} />
-      </label>
-      <label>
-        {kind === "custom" ? "Preferred date, time and details" : "Message"}
-        <textarea name="message" required minLength={5} maxLength={1800} />
+        Message
+        <textarea name="message" required minLength={5} maxLength={2000} />
       </label>
       <input
         className="trap"
-        aria-hidden="true"
         name="website"
         tabIndex={-1}
         autoComplete="off"
+        aria-hidden="true"
       />
-      {kind === "giveaway" && (
-        <label className="check">
-          <input type="checkbox" name="eligible" required /> I meet the
-          eligibility rules and accept the giveaway terms.
-        </label>
-      )}
       <button className="button" disabled={busy}>
-        {busy
-          ? "Sending…"
-          : kind === "giveaway"
-            ? "Submit Free Entry"
-            : "Send Request"}
+        {busy ? "Sending…" : "Send Message"}
       </button>
       {error && (
         <p className="error" role="alert">

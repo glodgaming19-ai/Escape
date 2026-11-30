@@ -28,13 +28,14 @@ export const links = [
 ];
 export function Brand() {
   return (
-    <Link className="brand" href="/">
-      <span className="brand-icon">
-        <Gamepad2 size={25} />
-      </span>
-      <span>
-        ESCAPE<small>GAMING ARENA</small>
-      </span>
+    <Link className="brand" href="/" aria-label="Escape Gaming Arena home">
+      <img
+        className="brand-art"
+        src="/escape-logo.webp"
+        alt="Escape Gaming Arena"
+        width={104}
+        height={83}
+      />
     </Link>
   );
 }
@@ -93,6 +94,7 @@ export function Footer({ config }: { config: typeof settings }) {
           <Link href="/pricing">Gaming packages</Link>
           <Link href="/events">Festival events</Link>
           <Link href="/track">Track your booking</Link>
+          <Link href="/admin">Staff login</Link>
         </div>
         <div>
           <b>Visit Escape</b>

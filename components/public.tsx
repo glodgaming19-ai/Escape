@@ -206,7 +206,7 @@ export function PriceSection({ data }: { data: Arena }) {
           Ask about extra time, additional games, controllers or multiplayer.
           Special requests are subject to availability and quotation.
         </p>
-        <Link className="button secondary" href="/contact#custom">
+        <Link className="button secondary" href="/book?mode=custom">
           Request Custom Package
         </Link>
       </div>

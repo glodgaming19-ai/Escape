@@ -15,7 +15,7 @@ export const metadata: Metadata = {
     title: "Escape Gaming Arena — Enter. Play. Escape.",
     images: ["/hero.webp"],
   },
-  icons: { icon: "/mark.svg" },
+  icons: { icon: "/escape-icon.png" },
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (

@@ -44,6 +44,10 @@ type Booking = {
   created_at: string;
   status: string;
   payment: string;
+  phone?: string;
+  payment_required: boolean;
+  upi_reference?: string;
+  upi_state?: string;
   starts_at: string;
   ends_at: string;
   notes: string;
@@ -68,6 +72,14 @@ type Row = {
   quotation: number | null;
   response: string | null;
   booking_id?: string;
+  phone?: string;
+  custom_details?: {
+    platform: string;
+    game: string;
+    minutes: number;
+    addons: string[];
+    preferred?: string;
+  };
   created_at: string;
 };
 type Entry = {
@@ -217,9 +229,11 @@ function SessionTimer({ end }: { end: string }) {
 }
 export function Dashboard({
   signedIn,
+  localPreview,
   initial,
 }: {
   signedIn: boolean;
+  localPreview: boolean;
   initial: Site | null;
 }) {
   const router = useRouter();
@@ -309,9 +323,22 @@ export function Dashboard({
           })}
         >
           <h1>Admin sign in</h1>
+          {localPreview && (
+            <p>
+              Local preview email is <strong>admin@escape.test</strong>. Find
+              your generated password in{" "}
+              <code>.escape-local/admin-password.txt</code>.
+            </p>
+          )}
           <label>
             Email
-            <input name="email" type="email" required autoComplete="username" />
+            <input
+              name="email"
+              type="email"
+              required
+              autoComplete="username"
+              defaultValue={localPreview ? "admin@escape.test" : ""}
+            />
           </label>
           <label>
             Password
@@ -1082,19 +1109,36 @@ export function Dashboard({
                   <h2>{current.reference}</h2>
                   {current.notes && <p>Customer request: {current.notes}</p>}
                   <p>
-                    {current.name} · {current.email} · {ist(current.starts_at)}{" "}
-                    – {ist(current.ends_at)}
+                    {current.name} · {current.email}{" "}
+                    {current.phone && (
+                      <>
+                        ·{" "}
+                        <a className="text-link" href={"tel:" + current.phone}>
+                          {current.phone}
+                        </a>
+                      </>
+                    )}{" "}
+                    · {ist(current.starts_at)} – {ist(current.ends_at)}
                   </p>
                   <div className="actions">
                     {[
                       ...(statusActions[current.status] ?? []),
-                      ...(current.payment === "unpaid"
+                      ...(current.payment === "unpaid" &&
+                      !current.payment_required
                         ? ["received"]
                         : current.payment === "received"
                           ? ["refunded"]
                           : []),
                     ]
-                      .filter((s) => s !== "rescheduled")
+                      .filter(
+                        (s) =>
+                          s !== "rescheduled" &&
+                          !(
+                            s === "confirmed" &&
+                            current.payment_required &&
+                            current.payment !== "received"
+                          ),
+                      )
                       .map((status) => (
                         <button
                           className="button secondary"
@@ -1121,6 +1165,87 @@ export function Dashboard({
                         </button>
                       ))}
                   </div>
+                  {current.upi_state === "submitted" &&
+                    current.status === "under review" && (
+                      <section className="checkout-card" key={current.id}>
+                        <h3>Review UPI transfer</h3>
+                        <p>
+                          Customer reference{" "}
+                          <strong>{current.upi_reference}</strong> · Expected{" "}
+                          <strong>{money(current.total)}</strong>
+                        </p>
+                        <p>
+                          {localPreview
+                            ? "Use the test amount and reference above."
+                            : "Check the received payment in your bank or merchant UPI app. Enter the amount and reference from that record."}
+                        </p>
+                        <form
+                          onSubmit={form(async (f) => {
+                            if (
+                              confirm(
+                                localPreview
+                                  ? "Approve this test payment?"
+                                  : "Confirm the transfer was received?",
+                              )
+                            )
+                              await request({
+                                action: "review upi",
+                                id: current.id,
+                                approved: true,
+                                received: validMoney(f.get("received")),
+                                reference: f.get("reference"),
+                              });
+                          })}
+                        >
+                          <div className="custom-grid">
+                            <label>
+                              Received amount (₹)
+                              <input
+                                name="received"
+                                type="number"
+                                min=".01"
+                                step=".01"
+                                required
+                              />
+                            </label>
+                            <label>
+                              Received UTR
+                              <input
+                                name="reference"
+                                inputMode="numeric"
+                                pattern="[0-9]{12}"
+                                maxLength={12}
+                                required
+                              />
+                            </label>
+                          </div>
+                          <div className="actions">
+                            <button className="button" disabled={busy}>
+                              Verify and Confirm Booking
+                            </button>
+                            <button
+                              type="button"
+                              className="button secondary"
+                              disabled={busy}
+                              onClick={() => {
+                                if (
+                                  confirm(
+                                    "Reject this reference and let the customer try again?",
+                                  )
+                                )
+                                  void request({
+                                    action: "review upi",
+                                    id: current.id,
+                                    approved: false,
+                                  });
+                              }}
+                            >
+                              Reject Reference
+                            </button>
+                          </div>
+                        </form>
+                      </section>
+                    )}
                   {current.status === "started" && current.session_end && (
                     <>
                       <SessionTimer end={current.session_end} />
@@ -1616,7 +1741,42 @@ export function Dashboard({
                           bookings.find((b) => b.id === r.booking_id)
                             ?.reference}
                       </h3>
-                      <p>{r.email}</p>
+                      <p>
+                        {r.email}
+                        {r.phone && (
+                          <>
+                            {" "}
+                            ·{" "}
+                            <a className="text-link" href={"tel:" + r.phone}>
+                              {r.phone}
+                            </a>
+                          </>
+                        )}
+                      </p>
+                      {r.custom_details && (
+                        <dl className="summary">
+                          <dt>Platform</dt>
+                          <dd>
+                            {r.custom_details.platform === "ps5"
+                              ? "PlayStation 5"
+                              : "Gaming PC"}
+                          </dd>
+                          <dt>Game</dt>
+                          <dd>{r.custom_details.game}</dd>
+                          <dt>Duration</dt>
+                          <dd>{r.custom_details.minutes} min</dd>
+                          <dt>Add-ons</dt>
+                          <dd>
+                            {r.custom_details.addons.join(", ") || "None"}
+                          </dd>
+                          {r.custom_details.preferred && (
+                            <>
+                              <dt>Preferred date</dt>
+                              <dd>{r.custom_details.preferred}</dd>
+                            </>
+                          )}
+                        </dl>
+                      )}
                       <p>{r.message}</p>
                       <label>
                         Status
