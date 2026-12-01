@@ -268,6 +268,19 @@ const statusActions: Record<string, string[]> = {
   rescheduled: ["confirmed", "started", "cancelled", "rescheduled", "no-show"],
   started: ["completed"],
 };
+const bookingActionLabels: Record<string, string> = {
+  "under review": "Send to review",
+  confirmed: "Confirm booking",
+  rejected: "Reject booking",
+  cancelled: "Cancel booking",
+  expired: "Expire unpaid hold",
+  ready: "Check in",
+  started: "Start session",
+  completed: "Complete session",
+  "no-show": "Mark no-show",
+  received: "Mark paid",
+  refunded: "Record refund",
+};
 const expenseSeed = [
   ["PS5 rental", 2583],
   ["GTA VI rental", 1582],
@@ -1638,7 +1651,9 @@ export function Dashboard({
                           key={status}
                           onClick={() => {
                             if (
-                              confirm("Apply booking action: " + status + "?")
+                              confirm(
+                                (bookingActionLabels[status] ?? status) + "?",
+                              )
                             )
                               void request({
                                 action: "booking",
@@ -1647,13 +1662,7 @@ export function Dashboard({
                               });
                           }}
                         >
-                          {status === "ready"
-                            ? "Check in"
-                            : status === "received"
-                              ? "Record payment"
-                              : status === "refunded"
-                                ? "Record refund"
-                                : status}
+                          {bookingActionLabels[status] ?? status}
                         </button>
                       ))}
                   </div>
