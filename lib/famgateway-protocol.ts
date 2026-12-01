@@ -34,7 +34,60 @@ export const gatewayEvent = z.object({
   status: z.literal("success"),
   order_id: orderId,
   utr,
+  is_test: z.literal(false).optional(),
 });
+
+const testPaymentEvent = z
+  .object({
+    event: z.literal("payment.success"),
+    status: z.literal("success"),
+    is_test: z.literal(true),
+    order_id: z.string().regex(/^TEST-[a-fA-F0-9]{13}$/),
+    transaction_id: z.string().regex(/^TEST_TXN_[a-fA-F0-9]{13}$/),
+    utr,
+    amount: z.union([z.number(), z.string()]),
+    payable_amount: z.union([z.number(), z.string()]),
+    sender_name: z.string().trim().min(1).max(200),
+  })
+  .refine((event) => {
+    const amount = rupeesToPaise(event.amount);
+    return (
+      event.transaction_id === "TEST_TXN_" + event.order_id.slice(5) &&
+      amount !== null &&
+      amount > 0 &&
+      amount === rupeesToPaise(event.payable_amount)
+    );
+  });
+
+export function readSignedGatewayEvent(
+  raw: Buffer,
+  signature: string | null,
+  key: string,
+) {
+  if (!validSignature(raw, signature, key))
+    return { kind: "invalid signature" } as const;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return { kind: "invalid event" } as const;
+  }
+
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    "is_test" in payload &&
+    payload.is_test === true
+  ) {
+    return testPaymentEvent.safeParse(payload).success
+      ? ({ kind: "test" } as const)
+      : ({ kind: "invalid event" } as const);
+  }
+  const event = gatewayEvent.safeParse(payload);
+  return event.success
+    ? ({ kind: "live", event: event.data } as const)
+    : ({ kind: "invalid event" } as const);
+}
 
 export const orderResponse = z.object({
   status: z.literal("success"),

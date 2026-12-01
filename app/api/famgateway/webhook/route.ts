@@ -1,9 +1,6 @@
 import { db } from "../../../../lib/db";
 import { famGatewayEnabled, verifyOrder } from "../../../../lib/famgateway";
-import {
-  gatewayEvent,
-  validSignature,
-} from "../../../../lib/famgateway-protocol";
+import { readSignedGatewayEvent } from "../../../../lib/famgateway-protocol";
 
 export async function POST(request: Request) {
   if (!famGatewayEnabled())
@@ -14,19 +11,18 @@ export async function POST(request: Request) {
   const raw = Buffer.from(await request.arrayBuffer());
   if (raw.length > 16000)
     return Response.json({ error: "Payload too large." }, { status: 413 });
-  if (
-    !validSignature(
-      raw,
-      request.headers.get("x-famgateway-signature"),
-      process.env.FAMGATEWAY_API_KEY!.trim(),
-    )
-  )
+  const signed = readSignedGatewayEvent(
+    raw,
+    request.headers.get("x-famgateway-signature"),
+    process.env.FAMGATEWAY_API_KEY!.trim(),
+  );
+  if (signed.kind === "invalid signature")
     return Response.json({ error: "Invalid signature." }, { status: 401 });
+  if (signed.kind === "invalid event")
+    return Response.json({ error: "Invalid event." }, { status: 400 });
+  if (signed.kind === "test") return Response.json({ ok: true, test: true });
   try {
-    const event = gatewayEvent.safeParse(JSON.parse(raw.toString("utf8")));
-    if (!event.success)
-      return Response.json({ error: "Invalid event." }, { status: 400 });
-    const { order_id, utr } = event.data;
+    const { order_id, utr } = signed.event;
     const { data, error } = await db()
       .from("gateway_orders")
       .select("state")
