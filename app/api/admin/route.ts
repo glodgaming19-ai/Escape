@@ -1,5 +1,5 @@
 import { randomUUID, createHash, randomBytes } from "node:crypto";
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { admin, authClient, sessionCookie } from "../../../lib/admin";
 import { db, configured, localMode } from "../../../lib/db";
@@ -17,6 +17,8 @@ import { initializeGatewayCheckout } from "../../../lib/checkout";
 import { orderId } from "../../../lib/famgateway-protocol";
 import { pushPublicKey, trustedPushEndpoint } from "../../../lib/alerts";
 import { allowedOrigin } from "../../../lib/request-origin";
+import { ticketScanCode } from "../../../lib/ticket-barcode";
+import { dispatchTicketDeliveries } from "../../../lib/ticket-delivery";
 export const dynamic = "force-dynamic";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -166,7 +168,7 @@ export async function GET() {
     bookings: client
       .from("bookings")
       .select(
-        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at",
+        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at,archived_at,delivery_preference",
       )
       .order("starts_at", { ascending: false }),
     reservations: client
@@ -493,20 +495,46 @@ export async function POST(req: NextRequest) {
         );
       }
     }
+    case "archive bookings": {
+      const input = z
+        .object({
+          ids: z.array(uuid).min(1).max(50),
+          archive: z.boolean(),
+          confirmed: z.literal(true),
+        })
+        .safeParse(body);
+      if (!input.success)
+        return fail("Confirm which bookings to archive or restore.");
+      const { data, error } = await client.rpc("arena_archive_bookings", {
+        p_ids: input.data.ids,
+        p_archive: input.data.archive,
+        p_actor: user.id,
+      });
+      return error
+        ? fail(
+            "Only closed, unpaid bookings without payment activity can be archived. Refresh your selection.",
+            409,
+          )
+        : out({ count: data });
+    }
     case "ticket": {
       const p = z
         .object({
           code: z.string().trim().min(4).max(80),
           redeem: z.boolean(),
-          early: z.boolean().default(false),
+          override: z
+            .enum(["too_early", "too_late", "ticket_expired"])
+            .optional(),
         })
         .safeParse(body);
-      if (!p.success) return fail("Scan a ticket or enter its booking code.");
-      const v = p.data;
-      const { data, error } = await client.rpc("arena_ticket_lookup", {
-        p_code: v.code,
-        p_redeem: v.redeem,
-        p_early: v.early,
+      if (!p.success || (p.data.override && !p.data.redeem))
+        return fail("Scan a ticket or enter its booking code.");
+      const code = ticketScanCode(p.data.code);
+      if (!code) return fail("This barcode could not be read.");
+      const { data, error } = await client.rpc("arena_ticket_scan", {
+        p_code: code,
+        p_redeem: p.data.redeem,
+        p_override: p.data.override ?? null,
         p_actor: user.id,
       });
       return error ? fail("Could not validate this ticket.", 409) : out(data);
@@ -572,6 +600,7 @@ export async function POST(req: NextRequest) {
         p_amount: v.received ?? null,
         p_reference: v.reference ?? null,
       });
+      if (!error && v.approved) after(() => dispatchTicketDeliveries(v.id));
       return error
         ? fail(
             error.code === "23505"

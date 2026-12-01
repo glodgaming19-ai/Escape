@@ -1,4 +1,5 @@
 "use client";
+import { StatusPill } from "./status-pill";
 import { useState } from "react";
 import { money, type Plan } from "../lib/content";
 
@@ -34,7 +35,7 @@ export function CouponManager({
             className="button secondary"
             onClick={() => setEditing(c)}
           >
-            {c.id} · {c.active ? "Active" : "Disabled"}
+            {c.id} <StatusPill value={c.active ? "active" : "disabled"} />
           </button>
         ))}
         {editing && (

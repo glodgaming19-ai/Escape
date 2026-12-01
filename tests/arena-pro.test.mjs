@@ -460,7 +460,139 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         .state,
       "verified",
     );
+    const actor = "12345678-1234-1234-1234-123456789012";
+    await q("insert into auth.users(id) values($1)", [actor]);
+    await q("insert into profiles(id,role) values($1,'admin')", [actor]);
+    const archive = (id, desired = true) =>
+      first("select arena_archive_bookings(array[$1]::uuid[],$2,$3) as count", [
+        id,
+        desired,
+        actor,
+      ]);
+    await assert.rejects(archive(paid.id), /closed unpaid/);
+    assert.equal((await archive(providerExpired.id)).count, 1);
+    assert.equal((await archive(providerExpired.id, false)).count, 1);
+    assert.equal((await archive(providerExpired.id)).count, 1);
+    assert.equal(
+      await settle("fg_EXPIRED01", 4900, 4900, "111111111114"),
+      "verified",
+    );
+    assert.equal(
+      (
+        await first("select archived_at from bookings where id=$1", [
+          providerExpired.id,
+        ])
+      ).archived_at,
+      null,
+    );
+
+    const delivery = await first(
+      "select * from arena_book_with_delivery('quick',$1,'Player','delivery@example.test','+919876543210','','','deliver-hash','DELIVERY',true,4900,true,'','both',true)",
+      [clock("21:00", next)],
+    );
+    const claimDelivery = () =>
+      q("select * from arena_claim_ticket_delivery($1,true,true)", [
+        delivery.id,
+      ]);
+    assert.deepEqual((await claimDelivery()).rows, []);
+    await q("select arena_gateway_prepare($1)", [delivery.id]);
+    await attachAdjusted(
+      await journal("booking", delivery.id, 4900, "fg_DELIVERY1"),
+      4900,
+    );
+    assert.equal(
+      (
+        await first(
+          "select arena_claim_checkout_check('fg_DELIVERY1') as claimed",
+        )
+      ).claimed,
+      true,
+    );
+    assert.equal(
+      (
+        await first(
+          "select arena_claim_checkout_check('fg_DELIVERY1') as claimed",
+        )
+      ).claimed,
+      false,
+    );
+    assert.equal(
+      await settle("fg_DELIVERY1", 4900, 4900, "111111111115"),
+      "verified",
+    );
+    const jobs = (await claimDelivery()).rows;
+    assert.deepEqual(jobs.map((row) => row.channel).sort(), [
+      "email",
+      "whatsapp",
+    ]);
+    assert.deepEqual((await claimDelivery()).rows, []);
+    const scanTimed = async (redeem, override, admin) =>
+      (
+        await first("select arena_ticket_scan('DELIVERY',$1,$2,$3) as result", [
+          redeem,
+          override,
+          admin,
+        ])
+      ).result;
+    assert.equal((await scanTimed(false, null, actor)).reason, "too_early");
+    assert.equal(
+      (await scanTimed(true, "too_late", actor)).state,
+      "outside_window",
+    );
+    assert.equal(
+      (await scanTimed(true, "too_early", null)).state,
+      "outside_window",
+    );
+    assert.equal(
+      (await scanTimed(true, "too_early", actor)).state,
+      "resource_unavailable",
+    );
+    await q("delete from resource_reservations where booking_id=$1", [paid.id]);
+    assert.equal(
+      (await scanTimed(true, "too_early", actor)).state,
+      "activated",
+    );
+    assert.equal((await scanTimed(true, "too_early", actor)).state, "redeemed");
+    assert.equal(
+      (
+        await first(
+          "select action from audit_logs where target='DELIVERY' and actor=$1",
+          [actor],
+        )
+      ).action,
+      "override ticket window: too_early",
+    );
+    await q("select arena_live_action($1,'complete',null,null,'')", [
+      delivery.id,
+    ]);
+    await q("delete from resource_reservations where booking_id in ($1,$2)", [
+      delivery.id,
+      providerExpired.id,
+    ]);
+    await q(
+      "update bookings set starts_at=now()-interval '30 minutes',ends_at=now()-interval '15 minutes' where id=$1",
+      [providerExpired.id],
+    );
+    const lateCode = (
+      await first("select code from gaming_tickets where booking_id=$1", [
+        providerExpired.id,
+      ])
+    ).code;
+    const lateScan = async (redeem, override) =>
+      (
+        await first("select arena_ticket_scan($1,$2,$3,$4) as result", [
+          lateCode,
+          redeem,
+          override,
+          actor,
+        ])
+      ).result;
+    assert.equal((await lateScan(false, null)).reason, "too_late");
+    assert.equal((await lateScan(true, "too_late")).state, "activated");
     await db.exec("set role anon");
+    await assert.rejects(q("select * from ticket_deliveries"), {
+      code: "42501",
+    });
     await assert.rejects(q("select * from gateway_checkout_attempts"), {
       code: "42501",
     });

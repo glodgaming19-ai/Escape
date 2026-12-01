@@ -79,6 +79,19 @@ Use **Check order** for a tracked order without an attached checkout. The mainte
 
 ### Scheduling and background alerts
 
-- An open staff dashboard checks the database every 15 seconds. Enable browser alerts and sound from **Notifications**. Session alerts persist in the database and are keyed to the session deadline, so repeated checks do not duplicate them.
+- A visible staff dashboard refreshes every 20 seconds and when you return to the tab. Enable browser alerts and sound from **Notifications**. Session alerts persist in the database and are keyed to the session deadline, so repeated checks do not duplicate them.
 - For alerts with the dashboard closed, configure optional `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` server settings, then subscribe the staff browser in **Notifications**. Generate keys using `npx web-push generate-vapid-keys`. Keep the private key in deployment settings.
 - Configure a scheduler to call `GET /api/maintenance` every minute with `Authorization: Bearer <CRON_SECRET>`. This advances sessions and orders and sends browser push. An active dashboard handles the same session expiry work without a scheduler. Review the hosting plan’s commercial and cron limits before enabling a scheduler. Use a commercially eligible plan with minute scheduling or an authorized external scheduler. No scheduled job or paid service is configured by this repository. [Vercel Cron usage and pricing](https://vercel.com/docs/cron-jobs/usage-and-pricing)
+
+## Checkout, staff tickets, and delivery
+
+Apply `20261202000000_checkout_experience.sql` after the FamGateway TTL and amounts migration. The new checkout reads local payment status every two seconds for the first 90 seconds, then every five seconds. It also asks FamGateway independently about every five and a half seconds at first, then every ten seconds. The **I already paid** button requests an immediate check within the server-side five-second per-order limit. FamGateway still controls how quickly a bank credit becomes verifiable.
+
+The private ticket page and branded PDF include the same scannable Code 128 ticket. Staff can also use the QR or enter a reference. The scanner requests confirmation and audits an administrator’s early or late override. The booking must remain paid and unused, and the full session must fit current operating hours and display availability. Bookings has **Open**, **Closed**, and **Archived** views. Archiving or restoring requires confirmation. Closed, unpaid records without recorded payment activity can be archived in batches of up to 50.
+
+The ticket and invoice are always available through the private link for confirmed bookings. Automatic delivery uses that link and needs the following server-only settings in Vercel.
+
+- Both channels need a strong, stable `TICKET_DELIVERY_SIGNING_KEY` and the existing HTTPS `SITE_URL`. Generate a key with `openssl rand -hex 32`. Keep it stable while bookings are waiting to be delivered.
+- Email needs `RESEND_API_KEY` and `TICKET_EMAIL_FROM`. Verify the sender domain with Resend first.
+- WhatsApp needs `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TICKET_TEMPLATE`, and optionally `WHATSAPP_TICKET_LANGUAGE` (default `en`). Approve a WhatsApp Business utility template with one text parameter for the private URL. Select a language supported by that template.
+- The webhook and customer verification can dispatch delivery after successful payment. The existing authenticated `/api/maintenance` schedule handles retries. Without a configured channel, customers can download the invoice, copy the ticket link or use the optional WhatsApp share link.

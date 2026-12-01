@@ -39,9 +39,13 @@ export function ExtensionPayment() {
               details={data.checkout}
               total={data.amount}
               expires={data.expires}
-              check={async () =>
-                (await send({ action: "extension status", key, poll: true }))
-                  .state
+              check={(checkProvider) =>
+                send({
+                  action: "extension status",
+                  key,
+                  statusOnly: true,
+                  poll: checkProvider,
+                })
               }
               complete={(state) => setData({ ...data, state, checkout: null })}
               submit={async () => {}}

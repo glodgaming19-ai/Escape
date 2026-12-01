@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Camera, QrCode } from "lucide-react";
+import { StatusPill } from "./status-pill";
 import { duration, ist } from "../lib/content";
 
 const states: Record<string, string> = {
@@ -11,12 +12,19 @@ const states: Record<string, string> = {
   invalid: "Ticket not found.",
   unpaid: "The booking payment is unverified.",
   cancelled: "This booking was cancelled or refunded.",
-  wrong_time: "The scheduled start time has not arrived.",
+  wrong_time: "This booking is outside its scheduled time.",
+  outside_window: "This booking is outside its scheduled time.",
   resource_unavailable:
     "The shared display is unavailable for the full session.",
 };
+const reasons = {
+  too_early: "The scheduled start time has not arrived.",
+  too_late: "The scheduled session has ended.",
+  ticket_expired: "The ticket validity period has ended.",
+};
 type TicketResult = {
   state: string;
+  reason?: keyof typeof reasons;
   reference?: string;
   name?: string;
   plan?: string;
@@ -30,7 +38,7 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
   const [result, setResult] = useState<TicketResult>();
   const [active, setActive] = useState(false);
   const [automatic, setAutomatic] = useState(false);
-  const [early, setEarly] = useState(false);
+  const [lastScan, setLastScan] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const video = useRef<HTMLVideoElement>(null);
@@ -41,10 +49,15 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
     },
     [],
   );
-  async function check(input: string, redeem: boolean, allowEarly = false) {
+  async function check(
+    input: string,
+    redeem: boolean,
+    override?: keyof typeof reasons,
+  ) {
     setBusy(true);
     setError("");
     setResult(undefined);
+    setLastScan(input);
     try {
       const response = await fetch("/api/admin", {
         method: "POST",
@@ -53,7 +66,7 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
           action: "ticket",
           code: input,
           redeem,
-          early: allowEarly,
+          override,
         }),
       });
       const next = await response.json();
@@ -85,7 +98,7 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
             scanner.stop();
             setActive(false);
             setCode(result.getText());
-            void check(result.getText(), automatic, early);
+            void check(result.getText(), automatic);
           },
         );
     } catch {
@@ -102,8 +115,8 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
       </span>
       <h2>Scan a gaming ticket</h2>
       <p>
-        Scan the customer’s QR or enter their booking reference. USB scanners
-        can type directly into the reference field.
+        Scan the customer’s barcode or QR, or enter their booking reference. USB
+        scanners can type directly into the reference field.
       </p>
       <video
         ref={video}
@@ -128,7 +141,7 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void check(code, automatic, early);
+          void check(code, automatic);
         }}
       >
         <label>
@@ -150,14 +163,6 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
           />
           Automatically activate a valid scan
         </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={early}
-            onChange={(e) => setEarly(e.target.checked)}
-          />
-          Approve early activation if the display is free
-        </label>
         <button className="button" disabled={busy}>
           Validate Ticket
         </button>
@@ -174,9 +179,11 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
             (["valid", "activated"].includes(result.state) ? "valid" : "")
           }
         >
-          <strong role="status">
+          <StatusPill value={result.state} />
+          <p role="status">
             {states[result.state] ?? "Unable to check the ticket."}
-          </strong>
+          </p>
+          {result.reason && <p>{reasons[result.reason]}</p>}
           {result.reference && (
             <p>
               {result.reference} · {result.name} · {result.plan} ·{" "}
@@ -188,11 +195,29 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
               {ist(result.starts_at)} – {ist(result.ends_at!)} IST
             </p>
           )}
+          {result.state === "outside_window" && result.reason && (
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "This booking is outside its scheduled time. Are you sure you want to continue?",
+                  )
+                ) {
+                  void check(lastScan, true, result.reason);
+                }
+              }}
+            >
+              Override and Start Session
+            </button>
+          )}
           {result.state === "valid" && (
             <button
               className="button"
               disabled={busy}
-              onClick={() => void check(code, true, early)}
+              onClick={() => void check(lastScan, true)}
             >
               Redeem and Start Session
             </button>

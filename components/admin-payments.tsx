@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { StatusPill } from "./status-pill";
 import { ist, money } from "../lib/content";
 export type GatewayRow = {
   order_id: string;
@@ -49,6 +50,7 @@ export function AdminPayments({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
+  const [pageIndex, setPageIndex] = useState(0);
   const byId = new Map(bookings.map((b) => [b.id, b]));
   const withOrder = new Set(rows.map((r) => r.booking_id));
   const entries = [
@@ -110,6 +112,10 @@ export function AdminPayments({
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
+  const pageSize = 40;
+  const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
+  const page = Math.min(pageCount - 1, pageIndex);
+  const displayed = entries.slice(page * pageSize, (page + 1) * pageSize);
   const columns = [
     "Booking",
     "Customer",
@@ -138,12 +144,18 @@ export function AdminPayments({
           aria-label="Search payments"
           placeholder="Find by name, booking, order or UTR"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setPageIndex(0);
+            setQuery(e.target.value);
+          }}
         />
         <select
           aria-label="Payment status"
           value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+          onChange={(e) => {
+            setPageIndex(0);
+            setFilter(e.target.value);
+          }}
         >
           <option value="">All payment statuses</option>
           {[
@@ -192,7 +204,7 @@ export function AdminPayments({
             </tr>
           </thead>
           <tbody>
-            {entries.map((r) => (
+            {displayed.map((r) => (
               <tr key={r.order || r.id}>
                 <td>{r.ref}</td>
                 <td>{r.name}</td>
@@ -200,7 +212,7 @@ export function AdminPayments({
                 <td>{money(r.amount)}</td>
                 <td>{r.payable === null ? "—" : money(r.payable)}</td>
                 <td>
-                  <span className={"status-chip " + r.state}>{r.state}</span>
+                  <StatusPill value={r.state} />
                 </td>
                 <td>{r.utr || "—"}</td>
                 <td>{ist(r.at)}</td>
@@ -240,6 +252,29 @@ export function AdminPayments({
         </table>
       </div>
       {!entries.length && <p>No matching payment records.</p>}
+      {pageCount > 1 && (
+        <div className="table-pages">
+          <span>
+            {page * pageSize + 1}–
+            {Math.min(entries.length, (page + 1) * pageSize)} of{" "}
+            {entries.length} payments
+          </span>
+          <button
+            className="button secondary"
+            disabled={page === 0}
+            onClick={() => setPageIndex(page - 1)}
+          >
+            Previous
+          </button>
+          <button
+            className="button secondary"
+            disabled={page + 1 === pageCount}
+            onClick={() => setPageIndex(page + 1)}
+          >
+            Next
+          </button>
+        </div>
+      )}
     </section>
   );
 }

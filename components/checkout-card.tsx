@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { CreditCard, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckCircle2, CreditCard, RefreshCw, ShieldCheck } from "lucide-react";
 import { money } from "../lib/content";
+import { playArenaSound } from "../lib/arena-sound";
 
 export type CheckoutDetails = {
   mode: "test" | "upi" | "gateway";
@@ -24,7 +25,9 @@ export function CheckoutCard({
   total: number;
   expires: string;
   submit: (reference: string) => Promise<void>;
-  check?: () => Promise<string>;
+  check?: (
+    checkProvider: boolean,
+  ) => Promise<{ state: string; checkedAt?: string }>;
   complete?: (state: string) => void;
 }) {
   const [now, setNow] = useState(0);
@@ -44,34 +47,90 @@ export function CheckoutCard({
     callbacks.current = { check, complete };
   }, [check, complete]);
   const [state, setState] = useState("pending");
+  const [lastChecked, setLastChecked] = useState<string>();
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState("");
+  const running = useRef({ local: false, provider: false, terminal: false });
+  const verify = useCallback(async (provider: boolean, manual = false) => {
+    const requests = running.current;
+    const slot = provider ? "provider" : "local";
+    if (requests.terminal) return;
+    if (requests[slot]) {
+      if (manual) setMessage("A provider check is already in progress.");
+      return;
+    }
+    requests[slot] = true;
+    if (manual) {
+      setChecking(true);
+      setMessage("");
+    }
+    try {
+      const next = await callbacks.current.check?.(provider);
+      if (!next || requests.terminal) return;
+      setLastChecked(next.checkedAt ?? new Date().toISOString());
+      if (next.state === "expired") {
+        setState("expired");
+        if (manual)
+          setMessage(
+            "The payment window has closed. If money left your account, contact Escape with your booking reference.",
+          );
+      } else if (next.state !== "pending") {
+        requests.terminal = true;
+        setState(next.state);
+        playArenaSound(next.state === "verified" ? "success" : "attention");
+        callbacks.current.complete?.(next.state);
+      } else if (manual)
+        setMessage(
+          "Payment is still being verified. This page will keep checking.",
+        );
+    } catch {
+      if (manual)
+        setMessage(
+          "Still waiting for the payment provider. Try again in a few seconds.",
+        );
+    } finally {
+      requests[slot] = false;
+      if (manual) setChecking(false);
+    }
+  }, []);
   useEffect(() => {
     if (details.mode !== "gateway") return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
+    const began = performance.now();
     const pollUntil =
-      performance.now() +
-      Date.parse(expires) -
-      (details.serverTime ?? Date.now()) +
-      30000;
-    async function poll() {
-      if (stopped) return;
-      try {
-        const next = await callbacks.current.check?.();
-        if (!stopped && next && next !== "pending") {
-          setState(next);
-          callbacks.current.complete?.(next);
-          return;
-        }
-      } catch {}
-      if (!stopped && performance.now() < pollUntil)
-        timer = setTimeout(poll, 5000);
+      began + Date.parse(expires) - (details.serverTime ?? Date.now()) + 30000;
+    let timer: ReturnType<typeof setTimeout>;
+    let providerTimer: ReturnType<typeof setTimeout>;
+    function localPoll() {
+      if (running.current.terminal || performance.now() > pollUntil) return;
+      if (!document.hidden) void verify(false);
+      timer = setTimeout(
+        localPoll,
+        performance.now() - began < 90_000 ? 2000 : 5000,
+      );
     }
-    timer = setTimeout(poll, 5000);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
+    function fallbackPoll() {
+      if (running.current.terminal || performance.now() > pollUntil) return;
+      if (!document.hidden) void verify(true);
+      providerTimer = setTimeout(
+        fallbackPoll,
+        performance.now() - began < 90_000 ? 5500 : 10_000,
+      );
+    }
+    const visible = () => {
+      if (!document.hidden) {
+        void verify(false);
+        void verify(true);
+      }
     };
-  }, [details.mode, details.serverTime, expires]);
+    timer = setTimeout(localPoll, 1000);
+    providerTimer = setTimeout(fallbackPoll, 5500);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(providerTimer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [details.mode, details.serverTime, expires, verify]);
   const remaining = Math.max(0, Math.ceil((Date.parse(expires) - now) / 1000));
   const payable = details.payable ?? total;
   const expired = state === "expired" || (now > 0 && remaining === 0);
@@ -94,9 +153,13 @@ export function CheckoutCard({
         </p>
       )}
       {state === "verified" ? (
-        <p className="payment-state" role="status">
-          Payment verified. Your ticket is ready.
-        </p>
+        <div className="payment-success" role="status">
+          <CheckCircle2 size={26} />
+          <div>
+            <strong>Payment verified</strong>
+            <p>Your booking is confirmed.</p>
+          </div>
+        </div>
       ) : state === "review" ? (
         <p role="status">
           Payment reached Escape and needs review. Keep your private booking
@@ -111,6 +174,16 @@ export function CheckoutCard({
           <Link className="button secondary" href="/book">
             Choose Another Slot
           </Link>
+          {details.mode === "gateway" && (
+            <button
+              className="button secondary"
+              type="button"
+              disabled={checking}
+              onClick={() => void verify(true, true)}
+            >
+              {checking ? "Checking…" : "I already paid"}
+            </button>
+          )}
         </div>
       ) : (
         <>
@@ -149,9 +222,35 @@ export function CheckoutCard({
             </div>
           )}
           {details.mode === "gateway" ? (
-            <p role="status" className="payment-state">
-              <span /> Waiting for payment verification
-            </p>
+            <div className="payment-awaiting">
+              <div className="payment-state" role="status">
+                <span className="payment-spinner" aria-hidden="true" />
+                <strong>Waiting for payment confirmation</strong>
+              </div>
+              <p>
+                Do not close this page. Keep it open after approving payment in
+                your UPI app.
+              </p>
+              <p className="last-check">
+                {lastChecked
+                  ? "Last checked at " +
+                    new Date(lastChecked).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })
+                  : "We’ll check automatically."}
+              </p>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={checking}
+                onClick={() => void verify(true, true)}
+              >
+                <RefreshCw size={16} />{" "}
+                {checking ? "Checking payment…" : "I already paid"}
+              </button>
+            </div>
           ) : (
             <form
               onSubmit={async (e) => {
@@ -191,6 +290,7 @@ export function CheckoutCard({
           )}
         </>
       )}
+      {message && <p role="status">{message}</p>}
       <Link className="text-link" href="/contact">
         Payment help
       </Link>

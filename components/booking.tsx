@@ -1,11 +1,15 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { CheckoutCard, type CheckoutDetails } from "./checkout-card";
 import {
   ArrowRight,
   CalendarDays,
   CheckCircle2,
+  Copy,
+  Download,
+  Mail,
+  MessageCircle,
   Gamepad2,
   Monitor,
 } from "lucide-react";
@@ -31,10 +35,102 @@ type Receipt = {
   payment_required: boolean;
   checkout_expires_at: string;
   upi_state: string | null;
+  delivery_preference?: "email" | "whatsapp" | "both" | null;
   session_start: string | null;
   session_end: string | null;
   session_paused_at?: string | null;
 };
+type DeliveryCapabilities = { email: boolean; whatsapp: boolean };
+
+async function saveInvoice(key: string, file: string) {
+  const response = await fetch("/api/arena", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "invoice", key }),
+  });
+  if (!response.ok)
+    throw Error("Could not download your invoice. Try again in a moment.");
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file + ".pdf";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function TicketDelivery({
+  booking,
+  trackingKey,
+  capabilities,
+}: {
+  booking: Receipt;
+  trackingKey: string;
+  capabilities?: DeliveryCapabilities;
+}) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const choice = booking.delivery_preference;
+  const link =
+    typeof window === "undefined"
+      ? ""
+      : location.origin + "/track#" + trackingKey;
+  const email = choice === "email" || choice === "both";
+  const whatsapp = choice === "whatsapp" || choice === "both";
+  return (
+    <div className="ticket-delivery">
+      <h3>Your ticket link</h3>
+      {email && (
+        <p>
+          <Mail size={16} />{" "}
+          {capabilities?.email
+            ? "Email delivery requested for your booking address."
+            : "Use the ticket link or download the invoice here."}
+        </p>
+      )}
+      {whatsapp && (
+        <p>
+          <MessageCircle size={16} />{" "}
+          {capabilities?.whatsapp
+            ? "WhatsApp delivery requested for your booking number."
+            : "Send the private link to yourself using WhatsApp."}
+        </p>
+      )}
+      <div className="actions">
+        <button
+          type="button"
+          className="button secondary"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(link);
+              setCopyStatus("Private link copied.");
+            } catch {
+              setCopyStatus("Select and copy the private link below.");
+            }
+          }}
+        >
+          <Copy size={16} /> Copy private link
+        </button>
+        {whatsapp && !capabilities?.whatsapp && link && (
+          <a
+            className="button secondary"
+            href={"https://wa.me/?text=" + encodeURIComponent(link)}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            Share on WhatsApp
+          </a>
+        )}
+      </div>
+      <input
+        readOnly
+        value={link}
+        aria-label="Private ticket link"
+        onFocus={(e) => e.target.select()}
+      />
+      {copyStatus && <p role="status">{copyStatus}</p>}
+    </div>
+  );
+}
+
 class ArenaRequestError extends Error {
   constructor(
     message: string,
@@ -118,11 +214,18 @@ export function Booking({
       booking: Receipt;
       key: string;
       checkout: CheckoutDetails | null;
+      delivery?: DeliveryCapabilities;
     }>();
+  const successHeading = useRef<HTMLHeadingElement>(null);
+  const confirmed = receipt?.booking.payment === "received";
+  useEffect(() => {
+    if (confirmed) successHeading.current?.focus();
+  }, [confirmed]);
   const [customer, setCustomer] = useState({
     name: "",
     email: "",
     phone: "",
+    delivery: "email",
     instagram: "",
     notes: "",
     eligible: false,
@@ -290,15 +393,22 @@ export function Booking({
   }
   if (receipt)
     return (
-      <div className="panel booking-panel">
+      <div
+        className={
+          "panel booking-panel" +
+          (receipt.booking.payment === "received" ? " booking-success" : "")
+        }
+      >
         <progress
           className="booking-progress"
           aria-label="Checkout progress"
           max={8}
           value={receipt.booking.payment === "received" ? 8 : 7}
         />
-        <CheckCircle2 className="accent" size={36} />
-        <h2>
+        {receipt.booking.payment === "received" && (
+          <CheckCircle2 className="accent" size={44} />
+        )}
+        <h2 ref={successHeading} tabIndex={-1} aria-live="polite">
           {receipt.checkout
             ? "Complete your booking"
             : receipt.booking.payment === "received"
@@ -316,12 +426,27 @@ export function Booking({
             details={receipt.checkout}
             total={receipt.booking.total}
             expires={receipt.booking.checkout_expires_at}
-            check={async () =>
-              (await send({ action: "gateway status", key: receipt.key })).state
+            check={(checkProvider) =>
+              send({
+                action: "gateway status",
+                key: receipt.key,
+                checkProvider,
+              })
             }
             complete={(state) => {
               if (state === "verified")
-                window.location.assign("/track#" + receipt.key);
+                setReceipt(
+                  (previous) =>
+                    previous && {
+                      ...previous,
+                      checkout: null,
+                      booking: {
+                        ...previous.booking,
+                        payment: "received",
+                        status: "confirmed",
+                      },
+                    },
+                );
             }}
             submit={async (reference) => {
               await send({ action: "payment", key: receipt.key, reference });
@@ -339,25 +464,35 @@ export function Booking({
         )}
         <div className="actions">
           <Link className="button" href={"/track#" + receipt.key}>
-            Track Booking
+            {receipt.booking.payment === "received"
+              ? "Open gaming ticket"
+              : "Track Booking"}
           </Link>
-          <button className="button secondary" onClick={() => window.print()}>
-            Print or save PDF
-          </button>
-          <a className="button secondary" href={config.instagram}>
-            Contact on Instagram
-          </a>
+          {receipt.booking.payment === "received" && (
+            <button
+              className="button secondary"
+              onClick={() =>
+                void saveInvoice(receipt.key, receipt.booking.reference).catch(
+                  (error) => setError(error.message),
+                )
+              }
+            >
+              <Download size={16} /> Download invoice
+            </button>
+          )}
         </div>
-        <input
-          readOnly
-          aria-label="Private tracking link"
-          value={
-            typeof window !== "undefined"
-              ? window.location.origin + "/track#" + receipt.key
-              : "/track#" + receipt.key
-          }
-          onFocus={(e) => e.target.select()}
-        />
+        {receipt.booking.payment === "received" && (
+          <TicketDelivery
+            booking={receipt.booking}
+            trackingKey={receipt.key}
+            capabilities={receipt.delivery}
+          />
+        )}
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
       </div>
     );
   if (config.paused || !dates.length || !online)
@@ -633,6 +768,35 @@ export function Booking({
               }
             />
           </label>
+          <fieldset className="delivery-options">
+            <legend>Where should we send your ticket and invoice?</legend>
+            <div>
+              {[
+                ["email", "Email"],
+                ["whatsapp", "WhatsApp"],
+                ["both", "Both"],
+              ].map(([value, name]) => (
+                <label
+                  key={value}
+                  className={customer.delivery === value ? "selected" : ""}
+                >
+                  <input
+                    type="radio"
+                    name="ticket-delivery"
+                    checked={customer.delivery === value}
+                    onChange={() =>
+                      setCustomer({ ...customer, delivery: value })
+                    }
+                  />
+                  {name}
+                </label>
+              ))}
+            </div>
+            <small>
+              Your private link appears after confirmation. Choosing WhatsApp
+              allows Escape to send your ticket to the mobile number above.
+            </small>
+          </fieldset>
           <label>
             Instagram username (optional)
             <input
@@ -804,8 +968,10 @@ export function Tracking() {
         expires: string;
         state: string;
         qr: string | null;
+        barcode: string | null;
       } | null;
       gatewayState?: string | null;
+      delivery?: DeliveryCapabilities;
       history: { status: string; created_at: string }[];
       requests: { kind: string; status: string; created_at: string }[];
     }>(),
@@ -824,18 +990,7 @@ export function Tracking() {
   async function downloadInvoice() {
     setError("");
     try {
-      const response = await fetch("/api/arena", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "invoice", key: activeKey }),
-      });
-      if (!response.ok) throw Error("Could not download the invoice.");
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = (result?.ticket?.invoice || "escape-invoice") + ".pdf";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      await saveInvoice(activeKey, result?.ticket?.invoice ?? "escape-invoice");
     } catch (error) {
       setError((error as Error).message);
     }
@@ -928,16 +1083,37 @@ export function Tracking() {
                   </a>
                 )}
               </div>
-              {result.ticket.qr && (
-                <img
-                  src={result.ticket.qr}
-                  width={160}
-                  height={160}
-                  alt="Private gaming ticket QR code"
-                />
-              )}
+              <div className="ticket-codes">
+                {result.ticket.barcode && (
+                  <img
+                    src={result.ticket.barcode}
+                    width={390}
+                    height={56}
+                    alt="Gaming ticket barcode for check-in"
+                  />
+                )}
+                {result.ticket.qr && (
+                  <details>
+                    <summary>Show QR code</summary>
+                    <img
+                      src={result.ticket.qr}
+                      width={160}
+                      height={160}
+                      alt="Private gaming ticket QR code"
+                    />
+                  </details>
+                )}
+              </div>
             </article>
           )}
+          {result.ticket?.state === "available" && (
+            <TicketDelivery
+              booking={result.booking}
+              trackingKey={activeKey}
+              capabilities={result.delivery}
+            />
+          )}
+
           {result.booking.status === "started" &&
             result.booking.session_end &&
             now > 0 && (
@@ -964,8 +1140,12 @@ export function Tracking() {
               details={result.checkout}
               total={result.booking.total}
               expires={result.booking.checkout_expires_at}
-              check={async () =>
-                (await send({ action: "gateway status", key: activeKey })).state
+              check={(checkProvider) =>
+                send({
+                  action: "gateway status",
+                  key: activeKey,
+                  checkProvider,
+                })
               }
               complete={(state) => {
                 if (

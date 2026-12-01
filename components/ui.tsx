@@ -15,8 +15,11 @@ import {
   Pause,
   Play,
   X,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { offers, settings } from "../lib/content";
+import { playArenaSound, soundEnabled } from "../lib/arena-sound";
 export const links = [
   ["Home", "/"],
   ["Gaming", "/gaming"],
@@ -42,6 +45,8 @@ export function Brand() {
 export function Header() {
   const current = usePathname();
   const [open, set] = useState(false);
+  const [sound, setSound] = useState(false);
+  useEffect(() => setSound(soundEnabled()), []);
   return (
     <header>
       <div className="wrap nav">
@@ -66,6 +71,22 @@ export function Header() {
             </Link>
           ))}
         </nav>
+        <button
+          className="icon sound-toggle"
+          type="button"
+          aria-pressed={sound}
+          aria-label={sound ? "Mute payment sounds" : "Unmute payment sounds"}
+          title={sound ? "Mute payment sounds" : "Unmute payment sounds"}
+          onClick={() => {
+            try {
+              localStorage.setItem("escape-sound", sound ? "off" : "on");
+              setSound(!sound);
+              if (!sound) playArenaSound();
+            } catch {}
+          }}
+        >
+          {sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
+        </button>
         <Link
           className="button nav-book"
           href="/book"
@@ -75,6 +96,14 @@ export function Header() {
         </Link>
       </div>
     </header>
+  );
+}
+export function MobileBookLink() {
+  const path = usePathname();
+  return ["/book", "/track", "/pay-extension"].includes(path) ? null : (
+    <Link className="button mobile-sticky" href="/book">
+      <CalendarDays size={16} /> Book Now
+    </Link>
   );
 }
 export function Footer({ config }: { config: typeof settings }) {
@@ -277,7 +306,14 @@ export function PlatformCards() {
   return (
     <div className="platform-grid">
       <article className="platform-card ps5">
-        <img src="/hero.webp" alt="" loading="lazy" />
+        <img
+          src="/hero-mobile.webp"
+          width={760}
+          height={851}
+          alt=""
+          loading="lazy"
+          decoding="async"
+        />
         <div>
           <Gamepad2 />
           <h3>PlayStation 5</h3>
@@ -288,7 +324,14 @@ export function PlatformCards() {
         </div>
       </article>
       <article className="platform-card pc">
-        <img src="/pc.webp" alt="" loading="lazy" />
+        <img
+          src="/pc.webp"
+          width={768}
+          height={341}
+          alt=""
+          loading="lazy"
+          decoding="async"
+        />
         <div>
           <Monitor />
           <h3>PC Gaming</h3>

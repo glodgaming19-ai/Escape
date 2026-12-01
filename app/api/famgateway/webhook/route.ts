@@ -1,3 +1,5 @@
+import { after } from "next/server";
+import { dispatchTicketDeliveries } from "../../../../lib/ticket-delivery";
 import { db } from "../../../../lib/db";
 import {
   famGatewayEnabled,
@@ -29,7 +31,7 @@ export async function POST(request: Request) {
     const { order_id, utr } = signed.event;
     const { data, error } = await db()
       .from("gateway_orders")
-      .select("state")
+      .select("state,booking_id,purpose")
       .eq("order_id", order_id)
       .maybeSingle();
     if (error) throw Error("Could not check the order.");
@@ -38,6 +40,8 @@ export async function POST(request: Request) {
     const state = data
       ? await verifyOrder(order_id, "webhook", utr)
       : await verifyOrphanOrder(order_id, utr);
+    if (state === "verified" && data?.purpose === "booking")
+      after(() => dispatchTicketDeliveries(data.booking_id));
     if (!state)
       return Response.json(
         { error: "Order not yet available." },

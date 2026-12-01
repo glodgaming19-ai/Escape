@@ -1,3 +1,4 @@
+import { dispatchTicketDeliveries } from "../../../lib/ticket-delivery";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { reconcileRecentOrders } from "../../../lib/famgateway";
 import { sendAlerts } from "../../../lib/alerts";
@@ -28,6 +29,7 @@ export async function GET(request: Request) {
       sendAlerts(),
       reconcileRecentOrders(),
     ]);
+    await dispatchTicketDeliveries();
     return Response.json(
       { ok: true, pushes, reconciled },
       { headers: { "Cache-Control": "no-store" } },

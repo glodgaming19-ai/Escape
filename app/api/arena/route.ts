@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, configured } from "../../../lib/db";
 import {
@@ -10,8 +10,18 @@ import {
 } from "../../../lib/checkout";
 import { addOns, phone } from "../../../lib/customer-details";
 import { famGatewayEnabled, verifyOrder } from "../../../lib/famgateway";
-import { invoicePdf, ticketQR, type Ticket } from "../../../lib/tickets";
+import {
+  invoicePdf,
+  ticketBarcode,
+  ticketQR,
+  type Ticket,
+} from "../../../lib/tickets";
 import { allowedOrigin } from "../../../lib/request-origin";
+import {
+  deliveryCapabilities,
+  deliveryTrackingKey,
+  dispatchTicketDeliveries,
+} from "../../../lib/ticket-delivery";
 export const dynamic = "force-dynamic";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const token = z.string().regex(/^[a-f0-9]{64}$/);
@@ -26,7 +36,7 @@ const email = z
   .transform((v) => v.toLowerCase());
 const detail = z.string().trim().min(5).max(2000);
 const safeFields =
-  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at";
+  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
@@ -165,7 +175,7 @@ export async function POST(req: NextRequest) {
       req,
       action,
       ["gateway status", "extension status"].includes(action)
-        ? 180
+        ? 450
         : action === "track"
           ? 60
           : 8,
@@ -190,6 +200,7 @@ export async function POST(req: NextRequest) {
         notes: z.string().trim().max(2000),
         eligible: z.literal(true),
         terms: z.literal(true),
+        delivery: z.enum(["email", "whatsapp", "both"]).default("email"),
         website: z.literal("").default(""),
       })
       .safeParse(body);
@@ -213,7 +224,6 @@ export async function POST(req: NextRequest) {
         "This session starts too soon for online payment. Choose a slot more than five minutes away.",
         409,
       );
-    const key = randomBytes(32).toString("hex");
     const localDay = new Intl.DateTimeFormat("sv-SE", {
       timeZone: "Asia/Kolkata",
     })
@@ -221,9 +231,11 @@ export async function POST(req: NextRequest) {
       .replaceAll("-", "");
     const reference =
       "ESC-" + localDay + "-" + randomBytes(4).toString("hex").toUpperCase();
+    const deliveryKey = deliveryTrackingKey(reference);
+    const key = deliveryKey ?? randomBytes(32).toString("hex");
     await client.rpc("arena_expire_extensions");
     const { data: created, error } = await client.rpc(
-      "arena_book_with_coupon",
+      "arena_book_with_delivery",
       {
         p_plan: v.plan,
         p_start: v.start,
@@ -238,6 +250,8 @@ export async function POST(req: NextRequest) {
         p_eligible: v.eligible,
         p_expected: v.expected,
         p_coupon: v.coupon ?? "",
+        p_delivery: v.delivery,
+        p_automated: Boolean(deliveryKey),
       },
     );
     if (error?.code === "22023")
@@ -282,7 +296,19 @@ export async function POST(req: NextRequest) {
         503,
       );
     }
-    return out({ booking, key, checkout }, 201);
+    if (deliveryKey && row.payment === "received")
+      after(() => dispatchTicketDeliveries(row.id));
+    return out(
+      {
+        booking,
+        key,
+        checkout,
+        delivery: deliveryKey
+          ? deliveryCapabilities()
+          : { email: false, whatsapp: false },
+      },
+      201,
+    );
   }
   if (action === "extension status") {
     if (!famGatewayEnabled())
@@ -310,7 +336,11 @@ export async function POST(req: NextRequest) {
     let state = g.state;
     if (body.poll === true && ["pending", "expired"].includes(state)) {
       try {
-        state = await verifyOrder(g.order_id, "polling");
+        const claim = await client.rpc("arena_claim_checkout_check", {
+          p_order: g.order_id,
+        });
+        if (!claim.error && claim.data === true)
+          state = await verifyOrder(g.order_id, "polling");
       } catch {
         return fail("Payment is still being checked.", 503);
       }
@@ -319,11 +349,13 @@ export async function POST(req: NextRequest) {
       state = "expired";
     return out({
       state,
+      checkedAt: new Date().toISOString(),
       reference: b?.reference,
       amount: e.amount,
       minutes: e.minutes,
       expires: e.expires_at,
       checkout:
+        body.statusOnly !== true &&
         body.poll !== true &&
         state === "pending" &&
         checkoutMode() === "gateway"
@@ -341,18 +373,32 @@ export async function POST(req: NextRequest) {
       return fail("Payment order not found.", 404);
     const { data: g } = await client
       .from("gateway_orders")
-      .select("order_id,state")
+      .select("order_id,state,checkout_checked_at")
       .eq("booking_id", b.id)
       .eq("purpose", "booking")
       .maybeSingle();
     if (!g) return fail("Payment order not found.", 404);
-    if (g.state === "verified" || g.state === "review")
-      return out({ state: g.state });
+    const result = (state: string, providerChecked = g.checkout_checked_at) =>
+      out({ state, checkedAt: new Date().toISOString(), providerChecked });
+    if (
+      g.state === "verified" ||
+      g.state === "review" ||
+      body.checkProvider !== true
+    )
+      return result(g.state);
     try {
+      const claim = await client.rpc("arena_claim_checkout_check", {
+        p_order: g.order_id,
+      });
+      if (claim.error || claim.data !== true) return result(g.state);
       const state = await verifyOrder(g.order_id, "polling");
-      return out({ state });
+      if (state === "verified") after(() => dispatchTicketDeliveries(b.id));
+      return result(state, new Date().toISOString());
     } catch {
-      return fail("Payment is still being checked.", 503);
+      return fail(
+        "The payment provider is still checking. You can try again shortly.",
+        503,
+      );
     }
   }
   if (action === "payment" || action === "giveaway") {
@@ -554,6 +600,24 @@ export async function POST(req: NextRequest) {
             .eq("purpose", "booking")
             .maybeSingle()
         : { data: null };
+    const channels = deliveryCapabilities();
+    const { data: deliveryRows } = ticket
+      ? await client
+          .from("ticket_deliveries")
+          .select("channel,state,next_attempt_at")
+          .eq("booking_id", data.id)
+      : { data: null };
+    const canDeliver = (channel: "email" | "whatsapp") =>
+      (deliveryRows ?? []).some(
+        (row) =>
+          row.channel === channel &&
+          (row.state === "sent" ||
+            (channels[channel] &&
+              (row.state === "pending" ||
+                (row.state === "sending" &&
+                  (channel === "email" ||
+                    Date.parse(row.next_attempt_at) > Date.now()))))),
+      );
     return out({
       booking: data,
       ticket: ticket
@@ -561,11 +625,19 @@ export async function POST(req: NextRequest) {
             invoice: ticket.invoice_number,
             expires: ticket.expires_at,
             state: ticketStatus,
-            qr:
-              ticketStatus === "available" ? await ticketQR(ticket.code) : null,
+            ...(ticketStatus === "available"
+              ? {
+                  qr: await ticketQR(ticket.code),
+                  barcode: await ticketBarcode(ticket.code),
+                }
+              : { qr: null, barcode: null }),
           }
         : null,
       gatewayState: gateway?.state ?? null,
+      delivery: {
+        email: canDeliver("email"),
+        whatsapp: canDeliver("whatsapp"),
+      },
       checkout:
         payable && gateway?.state === "pending" && checkoutMode() === "gateway"
           ? await gatewayInstructions(

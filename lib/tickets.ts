@@ -1,6 +1,9 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import QRCode from "qrcode";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { duration, ist } from "./content";
+import { barcodePng } from "./ticket-barcode";
 
 export type Ticket = {
   invoice_number: string;
@@ -20,11 +23,16 @@ type InvoiceBooking = {
   minutes: number;
   total: number;
   payment: string;
+  payment_provider: string;
   upi_reference: string | null;
 };
 
 export const ticketQR = (code: string) =>
   QRCode.toDataURL(code, { width: 360, margin: 3, errorCorrectionLevel: "M" });
+
+export async function ticketBarcode(code: string) {
+  return "data:image/png;base64," + (await barcodePng(code)).toString("base64");
+}
 
 export async function invoicePdf(
   booking: InvoiceBooking,
@@ -32,98 +40,184 @@ export async function invoicePdf(
   routingAdjustment = 0,
 ) {
   const pdf = await PDFDocument.create();
+  pdf.setTitle("Escape Gaming Arena · " + ticket.invoice_number);
   const page = pdf.addPage([595, 842]);
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const ink = rgb(0.08, 0.13, 0.2);
-  const muted = rgb(0.32, 0.39, 0.48);
+  const [regular, bold, logoFile] = await Promise.all([
+    pdf.embedFont(StandardFonts.Helvetica),
+    pdf.embedFont(StandardFonts.HelveticaBold),
+    readFile(join(process.cwd(), "public/escape-ticket-logo.png")),
+  ]);
+  const [logo, barcode] = await Promise.all([
+    pdf.embedPng(logoFile),
+    pdf.embedPng(await barcodePng(ticket.code)),
+  ]);
+  const ink = rgb(0.055, 0.07, 0.14);
+  const muted = rgb(0.31, 0.37, 0.47);
+  const white = rgb(1, 1, 1);
+  const pale = rgb(0.94, 0.96, 0.99);
+  const cyan = rgb(0.28, 0.86, 0.98);
+  const lavender = rgb(0.65, 0.56, 0.98);
   const text = (
     value: string,
     x: number,
     y: number,
     size = 12,
-    strong = false,
     color = ink,
+    font = regular,
+    width = 480,
   ) => {
-    const printable = value
-      .normalize("NFKD")
-      .replace(/\p{M}/gu, "")
-      .replace(/[^ -~]/g, " ");
-    page.drawText(printable, {
+    const printable =
+      value
+        .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
+        .replace(/[^ -~]/g, " ")
+        .trim() || "Recorded by Escape";
+    let line = printable;
+    while (line.length > 1 && font.widthOfTextAtSize(line, size) > width)
+      line = line.slice(0, -1);
+    page.drawText(line === printable ? line : line.slice(0, -3) + "...", {
       x,
       y,
       size,
-      font: strong ? bold : font,
       color,
-      maxWidth: 495,
+      font,
     });
   };
-
-  page.drawRectangle({ x: 0, y: 680, width: 595, height: 162, color: ink });
-  text("ESCAPE GAMING ARENA", 48, 778, 24, true, rgb(0.44, 0.9, 1));
-  text("Booking invoice", 48, 741, 18, true, rgb(1, 1, 1));
-  text(ticket.invoice_number, 48, 714, 12, false, rgb(0.8, 0.85, 0.95));
-  const rows = [
-    ["Booking ID", booking.reference],
-    ["Customer", booking.name],
-    ["Gaming package", booking.plan_name],
-    ["Device", booking.platform === "ps5" ? "PlayStation 5" : "Gaming PC"],
-    ["Scheduled start", ist(booking.starts_at) + " IST"],
-    ["Scheduled end", ist(booking.ends_at) + " IST"],
-    ["Duration", duration(booking.minutes)],
-    [
-      "Payment status",
-      booking.payment === "refunded" ? "Refunded" : "Verified",
-    ],
-    ["Transaction reference", booking.upi_reference ?? "Recorded by Escape"],
-    ["Issued", ist(ticket.issued_at) + " IST"],
-  ];
-  rows.forEach(([label, value], i) => {
-    const y = 638 - i * 33;
-    text(label, 48, y, 10, true, muted);
-    text(value, 201, y, 12, false);
-    page.drawLine({
-      start: { x: 48, y: y - 9 },
-      end: { x: 546, y: y - 9 },
-      color: rgb(0.9, 0.92, 0.95),
-      thickness: 0.6,
-    });
+  const box = (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    color: typeof ink,
+  ) => page.drawRectangle({ x, y, width, height, color });
+  box(0, 0, 595, 842, white);
+  box(0, 659, 595, 183, ink);
+  box(0, 657, 595, 2, cyan);
+  page.drawImage(logo, {
+    x: 38,
+    y: 705,
+    width: 117,
+    height: (117 * logo.height) / logo.width,
   });
-  text(
-    routingAdjustment
-      ? "Invoice total"
-      : booking.payment === "refunded"
-        ? "Original amount"
-        : "Total paid",
-    48,
-    287,
-    12,
-    true,
+  text("ESCAPE GAMING ARENA", 179, 789, 10, cyan, bold);
+  text("Booking invoice", 179, 752, 29, white, bold);
+  text(ticket.invoice_number, 180, 718, 13, lavender);
+  text("ISSUED " + ist(ticket.issued_at) + " IST", 180, 690, 9, white);
+
+  const label = (value: string, x: number, y: number) =>
+    text(value, x, y, 9, muted, bold);
+  const field = (
+    heading: string,
+    value: string,
+    x: number,
+    y: number,
+    w = 222,
+  ) => {
+    label(heading, x, y);
+    text(value, x, y - 21, 12, ink, bold, w);
+  };
+  field("CUSTOMER", booking.name, 43, 620);
+  field("BOOKING REFERENCE", booking.reference, 320, 620);
+  field("PACKAGE", booking.plan_name, 43, 564);
+  field(
+    "PLATFORM",
+    booking.platform === "ps5" ? "PlayStation 5" : "Gaming PC",
+    320,
+    564,
   );
-  text("INR " + (booking.total / 100).toFixed(2), 201, 282, 24, true);
+  field("SESSION START (IST)", ist(booking.starts_at), 43, 508);
+  field(
+    "SESSION END (IST)",
+    ist(booking.ends_at) + "  /  " + duration(booking.minutes),
+    320,
+    508,
+  );
+  field(
+    "PAYMENT METHOD",
+    booking.total === 0
+      ? "Complimentary"
+      : booking.payment_provider === "famgateway"
+        ? "UPI via FamGateway"
+        : booking.upi_reference
+          ? "UPI verified by Escape"
+          : "Recorded by Escape",
+    43,
+    453,
+  );
+  field(
+    "TRANSACTION REFERENCE",
+    booking.upi_reference ?? "Recorded by Escape",
+    320,
+    453,
+  );
+
+  box(43, 343, 509, 60, pale);
+  label(
+    booking.payment === "refunded" ? "ORIGINAL AMOUNT" : "AMOUNT PAID",
+    58,
+    380,
+  );
+  text(
+    "INR " + ((booking.total + routingAdjustment) / 100).toFixed(2),
+    58,
+    355,
+    20,
+    ink,
+    bold,
+  );
   if (routingAdjustment) {
-    text("FamGateway routing adjustment", 48, 257, 10, false, muted);
-    text("INR " + (routingAdjustment / 100).toFixed(2), 201, 257, 11, false);
-  }
-  text("Ticket validity and conditions", 48, 223, 12, true);
+    text(
+      "Invoice total  INR " + (booking.total / 100).toFixed(2),
+      286,
+      376,
+      10,
+      ink,
+      bold,
+    );
+    text(
+      "UPI routing adjustment  INR " + (routingAdjustment / 100).toFixed(2),
+      286,
+      357,
+      10,
+      muted,
+    );
+  } else
+    text(
+      booking.payment === "refunded" ? "REFUNDED" : "PAYMENT VERIFIED",
+      397,
+      369,
+      10,
+      ink,
+      bold,
+    );
+
+  box(43, 139, 509, 173, ink);
+  text("ADMISSION TICKET", 59, 286, 13, cyan, bold);
+  text("Present this barcode at the front desk.", 59, 264, 11, white);
+  box(58, 166, 479, 80, white);
+  const scale = Math.min(465 / barcode.width, 70 / barcode.height);
+  page.drawImage(barcode, {
+    x: (595 - barcode.width * scale) / 2,
+    y: 206 - (barcode.height * scale) / 2,
+    width: barcode.width * scale,
+    height: barcode.height * scale,
+  });
+  text("Single redemption  /  Staff validation required", 59, 149, 8, white);
   text(
     "Unredeemed ticket expires " + ist(ticket.expires_at) + " IST.",
-    48,
-    199,
-    11,
+    43,
+    106,
+    10,
+    ink,
+    bold,
   );
   text(
-    "The scheduled slot still applies. Tickets permit one redemption only.",
-    48,
-    179,
-    11,
+    "The scheduled booking window applies. Keep the barcode private.",
+    43,
+    85,
+    10,
+    muted,
   );
-  text("Refunded or cancelled bookings cannot be redeemed.", 48, 159, 11);
-  text(
-    "Use your private tracking link to display the live gaming ticket.",
-    48,
-    139,
-    11,
-  );
-  return await pdf.save();
+  text("Escape Gaming Arena  /  Pune, India", 43, 48, 10, muted);
+  return pdf.save();
 }

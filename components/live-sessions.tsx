@@ -1,4 +1,5 @@
 "use client";
+import { StatusPill } from "./status-pill";
 import { useEffect, useState } from "react";
 import { Activity, Clock3 } from "lucide-react";
 import { duration, money, ist, planTotal, type Plan } from "../lib/content";
@@ -76,7 +77,9 @@ export function LiveSessions({
             }
           >
             <span className="eyebrow">
-              {paused ? "PAUSED" : left <= 60 ? "FINISHING" : "LIVE"} ·{" "}
+              <StatusPill
+                value={paused ? "paused" : left <= 60 ? "finishing" : "started"}
+              />
               {b.platform.toUpperCase()}
             </span>
             <h3>

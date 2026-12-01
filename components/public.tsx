@@ -12,7 +12,14 @@ import {
   Zap,
   Gift,
 } from "lucide-react";
-import { Header, Footer, Countdown, Carousel, PlatformCards } from "./ui";
+import {
+  Header,
+  Footer,
+  Countdown,
+  Carousel,
+  PlatformCards,
+  MobileBookLink,
+} from "./ui";
 import { content } from "../lib/db";
 import { money, duration, planTotal } from "../lib/content";
 export type Arena = Awaited<ReturnType<typeof content>>;
@@ -45,9 +52,7 @@ export function Shell({
         )}
       </main>
       <Footer config={data.settings} />
-      <Link className="button mobile-sticky" href="/book">
-        <CalendarDays size={16} /> Book Now
-      </Link>
+      <MobileBookLink />
     </>
   );
 }
@@ -299,17 +304,24 @@ export function Home({ data }: { data: Arena }) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: schema }}
       />
-      <section
-        className="hero"
-        style={{
-          backgroundImage:
-            "url(" + JSON.stringify(data.settings.heroImage) + ")",
-        }}
-      >
+      <section className="hero">
+        <picture className="hero-art" aria-hidden="true">
+          {data.settings.heroImage === "/hero.webp" && (
+            <source media="(max-width: 760px)" srcSet="/hero-mobile.webp" />
+          )}
+          <img
+            src={data.settings.heroImage}
+            width={1600}
+            height={900}
+            alt=""
+            fetchPriority="high"
+            decoding="async"
+          />
+        </picture>
         <div className="wrap hero-inner">
           <div className="hero-copy">
             <div className="festival">
-              <Snowflake size={16} /> CHRISTMAS GAMING FESTIVAL
+              <Gamepad2 size={16} /> PRIVATE PS5 AND PC SESSIONS
             </div>
             <h1>
               {data.settings.headline ===
@@ -326,8 +338,8 @@ export function Home({ data }: { data: Arena }) {
               )}
             </h1>
             <p>
-              Experience PS5 gaming, explore Vice City and enjoy your favourite
-              games without buying an expensive gaming setup.
+              Your own screen, your favourite games. Book a private PS5 or PC
+              session at Escape in Pune.
             </p>
             <div className="hero-offer">
               <Gamepad2 size={21} />

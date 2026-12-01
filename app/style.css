@@ -158,7 +158,7 @@ header {
   position: relative;
   isolation: isolate;
   min-height: 575px;
-  background: #180d2a url(/hero.webp) center 51% / cover no-repeat;
+  background: #0a1026;
 }
 .hero::after {
   content: "";
@@ -833,9 +833,6 @@ textarea {
   border-bottom: 1px solid var(--stroke);
   min-width: 72px;
 }
-.admin-detail {
-  margin-block: 10px;
-}
 .calendar-admin {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(208px, 100%), 1fr));
@@ -942,10 +939,6 @@ progress {
   .hero,
   .hero-inner {
     min-height: 0;
-  }
-  .hero {
-    background-position: 63% 28%;
-    background-size: auto 77%;
   }
   .hero::after {
     background:
@@ -1575,4 +1568,398 @@ progress {
   border-radius: 10px;
   color: #99eed0;
   background: #19342d;
+}
+
+.hero-art {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+}
+.hero-art img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: center 51%;
+}
+.hero-copy {
+  padding: 10px 0 0;
+  animation: arena-arrive 0.45s ease-out both;
+}
+@keyframes arena-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.sound-toggle {
+  border: 1px solid #504767;
+  background: #17142a;
+  width: 42px;
+  height: 42px;
+  flex: none;
+}
+.sound-toggle[aria-pressed="true"] {
+  color: var(--cyan);
+  border-color: #4b90a3;
+}
+.nav nav {
+  flex: 1;
+  justify-content: center;
+}
+.page-head {
+  border-block-end: 1px solid #37324e;
+  background:
+    radial-gradient(ellipse at 78% 0, #32245170, transparent 62%), #101127;
+}
+.panel,
+.table {
+  border-color: #34314c;
+  box-shadow: 0 12px 42px #0203133d;
+}
+.table {
+  border: 1px solid #34314c;
+  border-radius: 14px;
+  background: #111226;
+}
+.table th {
+  color: #d2d4ed;
+  background: #1b1c36;
+  font-size: 12px;
+  letter-spacing: 0.025em;
+}
+.table td,
+.table th {
+  padding: 11px 13px;
+}
+.table tbody tr:nth-child(even) {
+  background: #20213e36;
+}
+.table tbody tr:hover {
+  background: #282b4968;
+}
+.table td input[type="checkbox"] {
+  width: 16px;
+  min-width: 16px;
+  min-height: 16px;
+}
+.admin-content select,
+.admin-content input,
+.admin-content textarea {
+  border-color: #474361;
+}
+.admin-content .panel h2 {
+  letter-spacing: -0.025em;
+}
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #c3c5d8;
+  border-color: #52566e;
+  background: #32354a66;
+  font-weight: 650;
+  line-height: 1.15;
+  text-transform: capitalize;
+}
+.status-chip::before {
+  content: "";
+  height: 5px;
+  width: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.status-chip.tone-positive {
+  color: #a3f7c5;
+  border-color: #356c57;
+  background: #173e3566;
+}
+.status-chip.tone-negative {
+  color: #ffabaf;
+  border-color: #83434e;
+  background: #55232e66;
+}
+.status-chip.tone-warning {
+  color: #ffd18c;
+  border-color: #855d31;
+  background: #513a2466;
+}
+.status-chip.tone-review {
+  color: #dec5ff;
+  border-color: #685187;
+  background: #3f2d5a66;
+}
+.status-chip.tone-live {
+  color: #9edbff;
+  border-color: #3e648b;
+  background: #263c6266;
+}
+.booking-scope,
+.booking-bulk,
+.table-pages,
+.drawer-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-block: 12px;
+}
+.booking-scope button {
+  background: #191a32;
+  border: 1px solid #3d3c57;
+  border-radius: 9px;
+  padding: 9px 13px;
+  color: #c9c6dc;
+}
+.booking-scope button[aria-pressed="true"] {
+  background: #26264d;
+  border-color: #7b88da;
+  color: #ebedff;
+}
+.booking-bulk {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #242344;
+}
+.table-pages {
+  justify-content: flex-end;
+}
+.table-pages span {
+  margin-right: auto;
+  color: var(--muted);
+}
+.admin-empty {
+  text-align: center;
+  padding: 32px 15px;
+}
+.admin-empty p {
+  margin: 5px 0 12px;
+}
+.admin-drawer {
+  color: var(--text);
+  background: #101225;
+  border: 1px solid #44466a;
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: min(560px, 100vw);
+  max-width: 100vw;
+  box-shadow: -16px 0 72px #0203109c;
+}
+.admin-drawer[open] {
+  animation: drawer-open 0.2s ease-out;
+}
+.admin-drawer::backdrop {
+  background: #050717af;
+}
+@keyframes drawer-open {
+  from {
+    transform: translateX(24px);
+    opacity: 0.5;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+.drawer-content {
+  padding: 0 clamp(18px, 4vw, 30px) 32px;
+}
+.drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #101225;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 22px 0 14px;
+  gap: 8px;
+  border-bottom: 1px solid #393b60;
+}
+.drawer-head h2 {
+  margin: 6px 0 0;
+}
+.drawer-content > p {
+  margin-top: 11px;
+  overflow-wrap: anywhere;
+}
+.drawer-content > .actions,
+.drawer-content > form {
+  margin-top: 18px;
+}
+.delivery-options {
+  border: 1px solid #414266;
+  background: #181a32;
+  border-radius: 12px;
+  padding: 10px 13px 13px;
+}
+.delivery-options legend {
+  padding: 0 5px;
+  font-weight: 700;
+}
+.delivery-options > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.delivery-options label {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  background: #202340;
+  border: 1px solid #3d436d;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.delivery-options label.selected {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+.delivery-options input[type="radio"] {
+  width: 16px;
+  min-height: 16px;
+  accent-color: var(--cyan);
+}
+.delivery-options small {
+  color: var(--muted);
+  display: block;
+  margin-top: 9px;
+}
+.payment-awaiting,
+.ticket-delivery {
+  padding: 14px;
+  background: #121a32;
+  border-radius: 12px;
+  border: 1px solid #414a73;
+  margin: 14px 0;
+}
+.payment-awaiting .payment-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  color: #e3eaff;
+}
+.payment-awaiting .payment-spinner {
+  display: inline-block;
+  width: 19px;
+  height: 19px;
+  background: transparent;
+  box-shadow: none;
+  border: 2px solid #465379;
+  border-top-color: var(--cyan);
+  border-radius: 50%;
+  animation: payment-spin 0.75s linear infinite;
+}
+@keyframes payment-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.last-check {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.payment-success {
+  padding: 16px 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  color: #a3f7c5;
+}
+.payment-success p {
+  margin: 4px 0 0;
+}
+.booking-success {
+  border-color: #507b79;
+  background:
+    radial-gradient(ellipse at 100% 0, #1c464a66, transparent 55%), #15172d;
+}
+.ticket-delivery p {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ticket-delivery p svg {
+  flex: none;
+  color: var(--cyan);
+}
+.ticket-delivery input {
+  font-size: 12px;
+  margin-top: 12px;
+}
+.ticket-codes {
+  width: min(100%, 390px);
+  flex: 0 1 390px;
+}
+.ticket-codes > img {
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.ticket-codes details {
+  margin-top: 8px;
+}
+.scan-result > p:first-of-type {
+  margin-top: 8px;
+}
+@media (max-width: 850px) {
+  .nav nav {
+    justify-content: start;
+  }
+  .nav .sound-toggle {
+    width: 36px;
+    height: 36px;
+  }
+  .hero-art img {
+    object-position: 73% 42%;
+  }
+}
+@media (max-width: 760px) {
+  .hero-art {
+    height: 66%;
+  }
+  .hero-art img {
+    object-position: center 23%;
+  }
+  .hero::after {
+    background: linear-gradient(
+      0deg,
+      #0a1026 21%,
+      #0a1026dd 50%,
+      #0a10242a 88%
+    );
+  }
+  .hero-inner {
+    padding-top: clamp(118px, 30vw, 210px);
+    padding-bottom: 43px;
+  }
+  .hero-location {
+    display: none;
+  }
+  .table td,
+  .table th {
+    padding: 9px 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-copy,
+  .admin-drawer[open],
+  .payment-spinner {
+    animation: none !important;
+  }
+}
+.booking-success h2 {
+  scroll-margin-top: 100px;
 }

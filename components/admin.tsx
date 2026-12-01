@@ -1,6 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
+import { AdminDrawer } from "./admin-drawer";
+import { StatusPill } from "./status-pill";
 import {
   Activity,
   ArrowRight,
@@ -25,12 +28,12 @@ import {
   type PaymentGatewaySettings,
 } from "./payment-gateway-settings";
 import { BrowserAlerts } from "./browser-alerts";
-import { AdminOverview } from "./admin-overview";
-import { AdminPayments, type GatewayRow } from "./admin-payments";
+
+import type { GatewayRow } from "./admin-payments";
 import { CouponManager, type Coupon } from "./coupon-manager";
-import { BarcodeScanner } from "./barcode-scanner";
+
 import { LiveSessions } from "./live-sessions";
-import { OfferEditor } from "./offer-editor";
+
 import {
   money,
   ist,
@@ -41,6 +44,32 @@ import {
   faq,
   type Plan,
 } from "../lib/content";
+const AdminOverview = dynamic(() =>
+  import("./admin-overview").then((m) => m.AdminOverview),
+);
+const AdminPayments = dynamic(() =>
+  import("./admin-payments").then((m) => m.AdminPayments),
+);
+const BarcodeScanner = dynamic(() =>
+  import("./barcode-scanner").then((m) => m.BarcodeScanner),
+);
+const OfferEditor = dynamic(() =>
+  import("./offer-editor").then((m) => m.OfferEditor),
+);
+const closedStatuses = new Set([
+  "expired",
+  "cancelled",
+  "rejected",
+  "no-show",
+  "completed",
+]);
+const archivableStatuses = new Set([
+  "expired",
+  "cancelled",
+  "rejected",
+  "no-show",
+]);
+
 type Booking = {
   id: string;
   reference: string;
@@ -56,6 +85,8 @@ type Booking = {
   created_at: string;
   status: string;
   payment: string;
+  archived_at?: string | null;
+  delivery_preference?: string | null;
   phone?: string;
   payment_required: boolean;
   payment_provider?: string;
@@ -283,6 +314,9 @@ export function Dashboard({
     [notice, setNotice] = useState(""),
     [query, setQuery] = useState(""),
     [filter, setFilter] = useState(""),
+    [bookingScope, setBookingScope] = useState("open"),
+    [bookingPage, setBookingPage] = useState(0),
+    [selectedRows, setSelectedRows] = useState<string[]>([]),
     [platform, setPlatform] = useState(""),
     [payment, setPayment] = useState(""),
     [day, setDay] = useState(""),
@@ -292,6 +326,10 @@ export function Dashboard({
     [editPlan, setPlan] = useState<Plan>(),
     [manual, setManual] = useState(""),
     [upload, setUpload] = useState("");
+  useEffect(() => {
+    setBookingPage(0);
+    setSelectedRows([]);
+  }, [query, filter, platform, payment, day, bookingScope, tab]);
   async function load() {
     const res = await fetch("/api/admin", { cache: "no-store" });
     const v = await res.json();
@@ -300,10 +338,16 @@ export function Dashboard({
   }
   useEffect(() => {
     if (!signedIn) return;
-    const refresh = () => load().catch((e) => setErr(e.message));
-    void refresh();
-    const id = setInterval(refresh, 15000);
-    return () => clearInterval(id);
+    const refresh = () => {
+      if (!document.hidden) void load().catch((e) => setErr(e.message));
+    };
+    refresh();
+    const id = setInterval(refresh, 20000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [signedIn]);
   async function request(
     value: Record<string, unknown> | FormData,
@@ -399,9 +443,23 @@ export function Dashboard({
       </main>
     );
   const bookings = data?.bookings ?? [];
+  const byCustomerEmail = new Map<string, Booking[]>();
+  if (tab === "Customers")
+    for (const booking of bookings) {
+      const records = byCustomerEmail.get(booking.email);
+      if (records) records.push(booking);
+      else byCustomerEmail.set(booking.email, [booking]);
+    }
   const today = dateIST(new Date().toISOString());
   const visible = bookings.filter(
     (b) =>
+      (tab !== "Bookings"
+        ? !b.archived_at
+        : bookingScope === "archived"
+          ? Boolean(b.archived_at)
+          : !b.archived_at &&
+            (bookingScope === "all" ||
+              (bookingScope === "closed") === closedStatuses.has(b.status))) &&
       (!query ||
         [b.name, b.reference, b.email, b.plan_name].some((v) =>
           v.toLowerCase().includes(query.toLowerCase()),
@@ -411,6 +469,45 @@ export function Dashboard({
       (!payment || b.payment === payment) &&
       (!day || dateIST(b.starts_at) === day),
   );
+  const pageSize = 40;
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const page = Math.min(bookingPage, pages - 1);
+  const pageRows = visible.slice(page * pageSize, (page + 1) * pageSize);
+  const paymentRestricted = new Set([
+    ...(data?.gateway ?? [])
+      .filter((order) =>
+        ["pending", "review", "verified"].includes(order.state),
+      )
+      .map((order) => order.booking_id),
+    ...(data?.payments ?? []).map((entry) => entry.booking_id),
+  ]);
+  const canArchive = (booking: Booking) =>
+    !booking.archived_at &&
+    booking.payment === "unpaid" &&
+    archivableStatuses.has(booking.status) &&
+    booking.upi_state !== "submitted" &&
+    !paymentRestricted.has(booking.id);
+  async function archive(ids: string[], shouldArchive: boolean) {
+    if (
+      !window.confirm(
+        (shouldArchive ? "Archive " : "Restore ") +
+          ids.length +
+          (ids.length === 1 ? " booking?" : " bookings?"),
+      )
+    )
+      return;
+    const updated = await request({
+      action: "archive bookings",
+      ids,
+      archive: shouldArchive,
+      confirmed: true,
+    });
+    if (updated) {
+      setSelected(undefined);
+      setSelectedRows([]);
+      setNotice(shouldArchive ? "Bookings archived." : "Bookings restored.");
+    }
+  }
   const site = { ...initial, ...data?.site.value };
   const active = bookings.filter(
     (b) => !["rejected", "cancelled", "expired", "no-show"].includes(b.status),
@@ -782,12 +879,7 @@ export function Dashboard({
                 controls={tab === "Notifications"}
               />
               {tab === "Barcode Scanner" && (
-                <BarcodeScanner
-                  activate={() => {
-                    go("Live Sessions");
-                    void load();
-                  }}
-                />
+                <BarcodeScanner activate={() => void load()} />
               )}
               {tab === "Live Sessions" && (
                 <LiveSessions
@@ -1145,7 +1237,8 @@ export function Dashboard({
                                           className="text-link"
                                           onClick={() => setSelected(b)}
                                         >
-                                          {b.plan_name} · {b.status}{" "}
+                                          {b.plan_name}{" "}
+                                          <StatusPill value={b.status} />{" "}
                                           {dateIST(b.starts_at) !==
                                             dateIST(b.ends_at) &&
                                             " · Overnight"}
@@ -1181,6 +1274,28 @@ export function Dashboard({
                       </div>
                     </>
                   )}
+                  {tab === "Bookings" && (
+                    <div className="booking-scope" aria-label="Booking views">
+                      {[
+                        ["open", "Open"],
+                        ["closed", "Closed"],
+                        ["archived", "Archived"],
+                        ["all", "All unarchived"],
+                      ].map(([value, name]) => (
+                        <button
+                          type="button"
+                          key={value}
+                          aria-pressed={bookingScope === value}
+                          onClick={() => {
+                            setBookingScope(value);
+                            setFilter("");
+                          }}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="filters">
                     <input
                       placeholder="Search bookings"
@@ -1197,7 +1312,18 @@ export function Dashboard({
                     <select
                       aria-label="Filter by status"
                       value={filter}
-                      onChange={(e) => setFilter(e.target.value)}
+                      onChange={(e) => {
+                        const status = e.target.value;
+                        setFilter(status);
+                        if (
+                          tab === "Bookings" &&
+                          status &&
+                          ["open", "closed"].includes(bookingScope)
+                        )
+                          setBookingScope(
+                            closedStatuses.has(status) ? "closed" : "open",
+                          );
+                      }}
                     >
                       <option value="">All statuses</option>
                       {[
@@ -1208,7 +1334,9 @@ export function Dashboard({
                         "expired",
                         "no-show",
                       ].map((s) => (
-                        <option key={s}>{s}</option>
+                        <option key={s} value={s}>
+                          {s[0].toUpperCase() + s.slice(1)}
+                        </option>
                       ))}
                     </select>
                     <select
@@ -1226,9 +1354,9 @@ export function Dashboard({
                       onChange={(e) => setPayment(e.target.value)}
                     >
                       <option value="">All payment states</option>
-                      <option>unpaid</option>
-                      <option>received</option>
-                      <option>refunded</option>
+                      <option value="unpaid">Unpaid</option>
+                      <option value="received">Paid</option>
+                      <option value="refunded">Refunded</option>
                     </select>
                     <button
                       className="button secondary"
@@ -1252,10 +1380,36 @@ export function Dashboard({
                       ))}
                     </div>
                   )}
+                  {selectedRows.length > 0 && (
+                    <div className="booking-bulk">
+                      <span>{selectedRows.length} selected</span>
+                      <button
+                        className="button secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void archive(
+                            selectedRows,
+                            bookingScope !== "archived",
+                          )
+                        }
+                      >
+                        {bookingScope === "archived"
+                          ? "Restore selected"
+                          : "Archive selected"}
+                      </button>
+                      <button
+                        className="text-link"
+                        onClick={() => setSelectedRows([])}
+                      >
+                        Clear selection
+                      </button>
+                    </div>
+                  )}
                   <div className="table">
                     <table>
                       <thead>
                         <tr>
+                          {tab === "Bookings" && <th scope="col">Select</th>}
                           {[
                             "Reference",
                             "Customer",
@@ -1272,7 +1426,7 @@ export function Dashboard({
                         </tr>
                       </thead>
                       <tbody>
-                        {visible
+                        {pageRows
                           .filter(
                             (b) =>
                               tab !== "Live Sessions" ||
@@ -1285,6 +1439,29 @@ export function Dashboard({
                           )
                           .map((b) => (
                             <tr key={b.id}>
+                              {tab === "Bookings" && (
+                                <td>
+                                  {(canArchive(b) ||
+                                    Boolean(b.archived_at)) && (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={"Select " + b.reference}
+                                      checked={selectedRows.includes(b.id)}
+                                      onChange={(e) =>
+                                        setSelectedRows((ids) =>
+                                          e.target.checked
+                                            ? [...ids, b.id]
+                                            : ids.filter((id) => id !== b.id),
+                                        )
+                                      }
+                                      disabled={
+                                        selectedRows.length >= 50 &&
+                                        !selectedRows.includes(b.id)
+                                      }
+                                    />
+                                  )}
+                                </td>
+                              )}
                               <td>{b.reference}</td>
                               <td>
                                 {b.name}
@@ -1306,8 +1483,14 @@ export function Dashboard({
                               </td>
                               <td>{ist(b.created_at)}</td>
                               <td>{money(b.total)}</td>
-                              <td>{b.status}</td>
-                              <td>{b.payment}</td>
+                              <td>
+                                <StatusPill
+                                  value={b.archived_at ? "archived" : b.status}
+                                />
+                              </td>
+                              <td>
+                                <StatusPill value={b.payment} />
+                              </td>
                               <td>
                                 <button
                                   className="text-link"
@@ -1320,13 +1503,99 @@ export function Dashboard({
                           ))}
                       </tbody>
                     </table>
-                    {!visible.length && <p>No matching bookings.</p>}
+                    {!visible.length && (
+                      <div className="admin-empty">
+                        <strong>No bookings in this view</strong>
+                        <p>Try a different status, date, or booking view.</p>
+                        <button
+                          className="text-link"
+                          onClick={() => {
+                            setQuery("");
+                            setFilter("");
+                            setPayment("");
+                            setDay("");
+                            setPlatform("");
+                          }}
+                        >
+                          Clear filters
+                        </button>
+                      </div>
+                    )}
                   </div>
+                  {visible.length > pageSize && (
+                    <div className="table-pages">
+                      <span>
+                        {page * pageSize + 1}–
+                        {Math.min(visible.length, (page + 1) * pageSize)} of{" "}
+                        {visible.length} bookings
+                      </span>
+                      <button
+                        className="button secondary"
+                        disabled={page === 0}
+                        onClick={() => setBookingPage(page - 1)}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        className="button secondary"
+                        disabled={page === pages - 1}
+                        onClick={() => setBookingPage(page + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
               {current && (
-                <section className="panel admin-detail">
-                  <h2>{current.reference}</h2>
+                <AdminDrawer
+                  heading={current.reference}
+                  close={() => setSelected(undefined)}
+                >
+                  <div className="drawer-status">
+                    <StatusPill
+                      value={current.archived_at ? "archived" : current.status}
+                    />
+                    <StatusPill value={current.payment} />
+                    <strong>{money(current.total)}</strong>
+                  </div>
+                  {err && (
+                    <p role="alert" className="error">
+                      {err}
+                    </p>
+                  )}
+                  {notice && (
+                    <p role="status" className="accent">
+                      {notice}
+                    </p>
+                  )}
+                  <p>
+                    {current.plan_name} · {current.platform.toUpperCase()} ·{" "}
+                    {current.minutes} min
+                  </p>
+                  {current.delivery_preference && (
+                    <p>
+                      Ticket delivery via{" "}
+                      {current.delivery_preference === "both"
+                        ? "email and WhatsApp"
+                        : current.delivery_preference === "whatsapp"
+                          ? "WhatsApp"
+                          : "email"}
+                    </p>
+                  )}
+                  {(current.archived_at || canArchive(current)) && (
+                    <button
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void archive([current.id], !current.archived_at)
+                      }
+                    >
+                      {current.archived_at
+                        ? "Restore booking"
+                        : "Archive booking"}
+                    </button>
+                  )}
                   {current.notes && <p>Customer request: {current.notes}</p>}
                   <p>
                     {current.name} · {current.email}{" "}
@@ -1570,13 +1839,7 @@ export function Dashboard({
                       Save Notes
                     </button>
                   </form>
-                  <button
-                    className="text-link"
-                    onClick={() => setSelected(undefined)}
-                  >
-                    Close details
-                  </button>
-                </section>
+                </AdminDrawer>
               )}
               {tab === "Customers" && (
                 <>
@@ -1593,9 +1856,7 @@ export function Dashboard({
                   </button>
                   <div className="event-grid">
                     {data.customers.map((c) => {
-                      const records = bookings.filter(
-                        (b) => b.email === c.email,
-                      );
+                      const records = byCustomerEmail.get(c.email) ?? [];
                       const completed = records.filter(
                         (b) => b.status === "completed",
                       );
@@ -1620,7 +1881,10 @@ export function Dashboard({
                               key={b.id}
                               onClick={() => setSelected(b)}
                             >
-                              {b.reference} · {b.status}
+                              {b.reference}{" "}
+                              <StatusPill
+                                value={b.archived_at ? "archived" : b.status}
+                              />
                             </button>
                           ))}
                           <form
@@ -2442,7 +2706,7 @@ export function Dashboard({
                       })}
                     >
                       <h3>
-                        {e.name} · {e.status}
+                        {e.name} <StatusPill value={e.status} />
                       </h3>
                       <p>{e.email}</p>
                       <label>
