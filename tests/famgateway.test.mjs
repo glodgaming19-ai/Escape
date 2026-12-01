@@ -5,7 +5,9 @@ import {
   expiryInIst,
   famGatewayRequest,
   gatewayEvent,
-  orderResponse,
+  CheckoutValidationError,
+  readCreatedOrderId,
+  validateCreatedOrder,
   readVerification,
   rupeesToPaise,
   validSignature,
@@ -27,20 +29,6 @@ test("FamGateway's published order, verification and HMAC contracts", () => {
   assert.equal(validSignature(raw, null, key), false);
   assert.equal(validSignature(raw, "00", key), false);
   assert.equal(gatewayEvent.parse(event).order_id, "fg_DYCBZH5D");
-  assert.equal(
-    orderResponse.safeParse({
-      status: "success",
-      data: {
-        order_id: event.order_id,
-        amount: "499",
-        payable_amount: "499",
-        upi_id: "test@fam",
-        upi_intent: "upi://pay",
-        expires_at_ist: "08-09-2026 09:20:20",
-      },
-    }).success,
-    true,
-  );
   assert.equal(expiryInIst("08-09-2026 09:20:20"), "2026-09-08T03:50:20.000Z");
   assert.equal(rupeesToPaise("49.25"), 4925);
   assert.equal(rupeesToPaise("49.255"), null);
@@ -104,4 +92,112 @@ test("authenticated order creation and verification use the documented endpoints
   });
   assert.equal(calls[1].options.headers["X-Api-Key"], "mock-key");
   assert.equal(calls[0].options.redirect, "error");
+});
+
+// FamGateway's API reference checkout example uses tn and omits tr.
+// https://famgateway.in/docs/api-reference.php
+const published = {
+  status: "success",
+  data: {
+    order_id: "fg_7VQ9W2AC",
+    amount: "50.00",
+    payable_amount: "50.00",
+    upi_id: "yourname@fam",
+    qr_url: "https://famgateway.in/api/qr-image.php?order_id=fg_7VQ9W2AC",
+    checkout_url: "https://famgateway.in/pay.php?order_id=fg_7VQ9W2AC",
+    upi_intent:
+      "upi://pay?pa=yourname@fam&pn=FamPay&tn=fg_7VQ9W2AC&am=50.00&cu=INR",
+    created_at_ist: "01-10-2026 17:15:00",
+    expires_at_ist: "01-10-2026 17:20:00",
+  },
+};
+const now = Date.parse("2026-10-01T11:45:00Z");
+const parse = (data = {}) =>
+  validateCreatedOrder(
+    { ...published, data: { ...published.data, ...data } },
+    5000,
+    "yourname@fam",
+    now,
+  );
+
+test("FamGateway's tn-only checkout and its tr/tn checkout both validate", () => {
+  assert.deepEqual(parse(), {
+    id: published.data.order_id,
+    intent: published.data.upi_intent,
+    until: "2026-10-01T11:50:00.000Z",
+  });
+  assert.equal(
+    parse({ upi_intent: published.data.upi_intent + "&tr=fg_7VQ9W2AC" }).id,
+    published.data.order_id,
+  );
+  assert.equal(
+    validateCreatedOrder(
+      {
+        status: "success",
+        data: {
+          ...published.data,
+          amount: 1,
+          payable_amount: "1.00",
+          upi_intent: published.data.upi_intent.replace("am=50.00", "am=1.00"),
+        },
+      },
+      100,
+      "yourname@fam",
+      now,
+    ).id,
+    published.data.order_id,
+  );
+});
+
+test("malformed orders report a sanitized field and preserve their valid provider ID", () => {
+  const intent = published.data.upi_intent;
+  for (const [data, expected] of [
+    [{ order_id: "bad" }, "order_id"],
+    [{ amount: "1.00" }, "amount"],
+    [{ payable_amount: "50.01" }, "payable_amount"],
+    [{ upi_id: "other@fam" }, "upi_id"],
+    [{ expires_at_ist: "31-02-2026 17:20:00" }, "expires_at_ist format"],
+    [{ expires_at_ist: "01-10-2026 17:14:00" }, "expires_at_ist window"],
+    [{ expires_at_ist: "01-10-2026 17:25:00" }, "expires_at_ist window"],
+    [{ upi_intent: "https://evil.example" }, "upi_intent URL"],
+    [
+      { upi_intent: intent.replace("yourname@fam", "other@fam") },
+      "upi_intent pa",
+    ],
+    [{ upi_intent: intent.replace("am=50.00", "am=1.00") }, "upi_intent am"],
+    [{ upi_intent: intent.replace("INR", "USD") }, "upi_intent cu"],
+    [{ upi_intent: intent + "&tr=fg_WRONGNUM" }, "upi_intent tr"],
+    [
+      {
+        upi_intent:
+          intent.replace("tn=fg_7VQ9W2AC", "tn=fg_WRONGNUM") +
+          "&tr=fg_7VQ9W2AC",
+      },
+      "upi_intent tn",
+    ],
+    [
+      { upi_intent: intent.replace("&tn=fg_7VQ9W2AC", "") },
+      "upi_intent order reference",
+    ],
+    [{ upi_intent: intent + "&%70a=other@fam" }, "upi_intent pa ambiguity"],
+  ]) {
+    assert.throws(() => parse(data), { name: "Error", message: expected });
+  }
+  assert.throws(
+    () =>
+      validateCreatedOrder(
+        { status: "error", message: "private response" },
+        5000,
+        "yourname@fam",
+        now,
+      ),
+    CheckoutValidationError,
+  );
+  assert.equal(
+    readCreatedOrderId({
+      ...published,
+      data: { ...published.data, upi_intent: null },
+    }),
+    published.data.order_id,
+  );
 });

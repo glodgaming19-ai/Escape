@@ -1,5 +1,9 @@
 import { db } from "../../../../lib/db";
-import { famGatewayEnabled, verifyOrder } from "../../../../lib/famgateway";
+import {
+  famGatewayEnabled,
+  verifyOrder,
+  verifyOrphanOrder,
+} from "../../../../lib/famgateway";
 import { readSignedGatewayEvent } from "../../../../lib/famgateway-protocol";
 
 export async function POST(request: Request) {
@@ -28,14 +32,17 @@ export async function POST(request: Request) {
       .select("state")
       .eq("order_id", order_id)
       .maybeSingle();
-    if (error || !data)
+    if (error) throw Error("Could not check the order.");
+    if (data?.state === "verified" || data?.state === "review")
+      return Response.json({ ok: true });
+    const state = data
+      ? await verifyOrder(order_id, "webhook", utr)
+      : await verifyOrphanOrder(order_id, utr);
+    if (!state)
       return Response.json(
         { error: "Order not yet available." },
         { status: 503 },
       );
-    if (data.state === "verified" || data.state === "review")
-      return Response.json({ ok: true });
-    const state = await verifyOrder(order_id, "webhook", utr);
     return state === "pending" || state === "expired"
       ? Response.json(
           { error: "Awaiting authoritative verification." },

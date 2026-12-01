@@ -63,6 +63,10 @@ Standard paid bookings require automatic checkout. If live payments are disabled
 
 Use **Admin → Settings → FamGateway payment status** to see which variables the running deployment detects. **Check Gateway Now** checks the provider's status page and uses an authenticated read of an existing order when available. It creates no payment order. Without an existing order, the check cannot confirm your merchant credentials. After Vercel environment changes, redeploy and run the check on your live site. Use `SITE_URL` as the canonical HTTPS origin even when aliases point to the same deployment.
 
+**Checkout diagnostics** under the same settings shows the latest failure stage, the provider HTTP status when available and the failed validation. Apply `20261201080000_checkout_attempts.sql` before deploying the checkout update. The attempt record stores the provider order ID when available, so an error during validation, QR creation or attachment can release the gaming hold without losing the order. A retry opens a separate order after the hold is released. FamGateway documents that unpaid orders expire after five minutes. [FamGateway developer documentation](https://famgateway.in/docs.txt)
+
+Use **Check order** for a tracked order without an attached checkout. The maintenance endpoint and signed webhooks also reconcile these orders. A verified payment goes to staff review without automatically confirming a booking or issuing a ticket. If the attempt has no provider ID, or predates the migration, find the order by time in **FamGateway → Transactions** and use its recorded status to reconcile it.
+
 ### Tickets and session operations
 
 - Use **Track Booking** to display the QR and download the invoice after a verified booking. In **Barcode Scanner**, scan from an HTTPS browser or enter the booking reference manually. A USB reader can type either the reference or the printed token into the input. Only staff can allow early activation.

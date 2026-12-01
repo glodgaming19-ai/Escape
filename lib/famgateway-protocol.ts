@@ -16,7 +16,11 @@ export function expiryInIst(value: string) {
   if (!parts) return null;
   const [, day, month, year, time] = parts;
   const date = new Date(`${year}-${month}-${day}T${time}+05:30`);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  if (!Number.isFinite(date.getTime())) return null;
+  const local = new Date(date.getTime() + 330 * 60000).toISOString();
+  return local.startsWith(`${year}-${month}-${day}T${time}.`)
+    ? date.toISOString()
+    : null;
 }
 
 export function validSignature(
@@ -88,17 +92,100 @@ export function readSignedGatewayEvent(
     : ({ kind: "invalid event" } as const);
 }
 
-export const orderResponse = z.object({
+const orderEnvelope = z.object({
   status: z.literal("success"),
-  data: z.object({
-    order_id: orderId,
-    amount: z.union([z.number(), z.string()]),
-    payable_amount: z.union([z.number(), z.string()]),
-    upi_id: z.string(),
-    upi_intent: z.string(),
-    expires_at_ist: z.string(),
-  }),
+  data: z.record(z.unknown()),
 });
+
+export class CheckoutValidationError extends Error {}
+
+export function safeCreateResponseStatus(payload: unknown) {
+  if (!payload || typeof payload !== "object" || !("status" in payload))
+    return "missing";
+  if (payload.status === "success" || payload.status === "error")
+    return payload.status;
+  return "unexpected";
+}
+
+export function readCreatedOrderId(payload: unknown) {
+  const parsed = orderEnvelope.safeParse(payload);
+  if (!parsed.success) return null;
+  return orderId.safeParse(parsed.data.data.order_id).data ?? null;
+}
+
+export function validateCreatedOrder(
+  payload: unknown,
+  amount: number,
+  recipient: string,
+  now = Date.now(),
+) {
+  const reject = (field: string): never => {
+    throw new CheckoutValidationError(field);
+  };
+  const envelope = orderEnvelope.safeParse(payload);
+  if (!envelope.success)
+    return reject(
+      envelope.error.issues[0]?.path[0] === "data" ? "data" : "status",
+    );
+  const { data } = envelope.data;
+  const id = readCreatedOrderId(payload);
+  if (!id) return reject("order_id");
+  if (rupeesToPaise(data.amount) !== amount) reject("amount");
+  if (rupeesToPaise(data.payable_amount) !== amount) reject("payable_amount");
+  if (
+    typeof data.upi_id !== "string" ||
+    data.upi_id.toLowerCase() !== recipient
+  )
+    reject("upi_id");
+
+  const until =
+    typeof data.expires_at_ist === "string" && expiryInIst(data.expires_at_ist);
+  if (!until) return reject("expires_at_ist format");
+  const deadline = Date.parse(until);
+  if (deadline <= now || deadline > now + 360000)
+    reject("expires_at_ist window");
+
+  const intent = data.upi_intent;
+  if (
+    typeof intent !== "string" ||
+    intent.length > 2048 ||
+    !intent.startsWith("upi://pay?")
+  )
+    return reject("upi_intent URL");
+  let link: URL;
+  try {
+    link = new URL(intent);
+  } catch {
+    return reject("upi_intent URL");
+  }
+  if (
+    link.protocol !== "upi:" ||
+    link.host !== "pay" ||
+    link.hash ||
+    link.pathname
+  )
+    reject("upi_intent URL");
+  for (const field of ["pa", "am", "cu", "tr", "tn"]) {
+    const keys = [...link.searchParams.keys()].filter(
+      (key) => key.toLowerCase() === field,
+    );
+    if (keys.length > 1 || keys.some((key) => key !== field))
+      reject(`upi_intent ${field} ambiguity`);
+  }
+  if (link.searchParams.get("pa")?.toLowerCase() !== recipient)
+    reject("upi_intent pa");
+  if (rupeesToPaise(link.searchParams.get("am")) !== amount)
+    reject("upi_intent am");
+  if (link.searchParams.get("cu") !== "INR") reject("upi_intent cu");
+  // The API reference uses tn alone. Other examples include both tn and tr.
+  const reference = link.searchParams.get("tr");
+  const note = link.searchParams.get("tn");
+  if (reference !== null && reference !== id) reject("upi_intent tr");
+  if (note !== null && note !== id) reject("upi_intent tn");
+  if (reference === null && note === null) reject("upi_intent order reference");
+
+  return { id, intent, until };
+}
 
 const statusDetails = z.object({
   order_id: orderId,
@@ -138,13 +225,13 @@ export class FamGatewayResponseError extends Error {
   }
 }
 
-export async function famGatewayRequest(
+export async function famGatewayResponse(
   apiKey: string,
   path: string,
   body?: object,
   transport: typeof fetch = fetch,
 ) {
-  const request = await transport("https://famgateway.in" + path, {
+  return transport("https://famgateway.in" + path, {
     method: body ? "POST" : "GET",
     headers: {
       "X-Api-Key": apiKey,
@@ -155,6 +242,15 @@ export async function famGatewayRequest(
     cache: "no-store",
     signal: AbortSignal.timeout(6500),
   });
-  if (!request.ok) throw new FamGatewayResponseError(request.status);
-  return await request.json();
+}
+
+export async function famGatewayRequest(
+  apiKey: string,
+  path: string,
+  body?: object,
+  transport: typeof fetch = fetch,
+) {
+  const response = await famGatewayResponse(apiKey, path, body, transport);
+  if (!response.ok) throw new FamGatewayResponseError(response.status);
+  return response.json();
 }

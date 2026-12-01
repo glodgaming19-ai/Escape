@@ -1,12 +1,9 @@
 import { db, localMode } from "./db";
 import { famGatewayConfig } from "./famgateway-config";
 import {
-  expiryInIst,
   famGatewayRequest,
   FamGatewayResponseError,
-  orderResponse,
   readVerification,
-  rupeesToPaise,
 } from "./famgateway-protocol";
 
 export const famGatewayEnabled = () => famGatewayConfig().configured;
@@ -99,42 +96,139 @@ export async function reconcileRecentOrders() {
   const orders = await Promise.allSettled(
     (data ?? []).map((order) => verifyOrder(order.order_id, "polling")),
   );
+  await reconcileCheckoutAttempts();
   return orders.filter(
     (order) => order.status === "fulfilled" && order.value === "verified",
   ).length;
 }
 
-export async function createOrder(amount: number) {
-  const config = famGatewayConfig();
-  if (!config.liveEnabled || !config.callbackUrl || !config.configured)
-    throw Error("New FamGateway orders are disabled.");
-  const webhook = config.callbackUrl;
-  const { data } = orderResponse.parse(
-    await request("/api/create-order", {
-      amount: amount / 100,
-      webhook_url: webhook,
+const diagnosticFields =
+  "id,purpose,state,stage,failed_validation,error_code,provider_http_status,provider_response_status,provider_order_id,created_at,failed_at,checked_at";
+
+export async function checkoutDiagnostics() {
+  if (localMode()) return { available: true, latest: null, open: [] };
+  const table = () => db().from("gateway_checkout_attempts");
+  const [failure, open] = await Promise.all([
+    table()
+      .select(diagnosticFields)
+      .not("failed_at", "is", null)
+      .order("failed_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    table()
+      .select(diagnosticFields)
+      .or(
+        "state.in.(unknown,orphan,review),and(state.in.(starting,identified),created_at.lt." +
+          new Date(Date.now() - 120000).toISOString() +
+          ")",
+      )
+      .order("created_at", { ascending: false })
+      .limit(20),
+  ]);
+  return {
+    available: !failure.error && !open.error,
+    latest: failure.data,
+    open: open.data ?? [],
+  };
+}
+
+export async function verifyOrphanOrder(order: string, eventUtr?: string) {
+  const table = () => db().from("gateway_checkout_attempts");
+  const { data, error } = await table()
+    .select("state")
+    .eq("provider_order_id", order)
+    .maybeSingle();
+  if (error) throw Error("Could not read unlinked provider order.");
+  if (!data || !["orphan", "expired", "review"].includes(data.state))
+    return null;
+  if (data.state === "review") return "review";
+
+  const provider = await providerVerification(order);
+  if (
+    provider.status === "success" &&
+    (!("utr" in provider) || (eventUtr && provider.utr !== eventUtr))
+  )
+    throw Error("Verification mismatch");
+
+  // An unlinked order has no published QR or usable checkout. A bank credit
+  // for it always goes to staff review, even if its amount looks correct.
+  const state =
+    provider.status === "success"
+      ? "review"
+      : provider.status === "expired" || data.state === "expired"
+        ? "expired"
+        : "orphan";
+  const result = await table()
+    .update({ state, checked_at: new Date().toISOString() })
+    .eq("provider_order_id", order)
+    .eq("state", data.state)
+    .select("state")
+    .maybeSingle();
+  if (result.error) throw Error("Could not update unlinked provider order.");
+  if (!result.data) return verifyOrphanOrder(order, eventUtr);
+  return state === "orphan" ? "pending" : state;
+}
+
+async function providerVerification(order: string) {
+  return readVerification(
+    await request(
+      "/api/verify-order.php?" + new URLSearchParams({ order_id: order }),
+    ),
+    order,
+  );
+}
+
+async function reconcileCheckoutAttempts() {
+  const client = db();
+  const age = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const { data: stalled, error } = await client
+    .from("gateway_checkout_attempts")
+    .select("id,provider_order_id,provider_http_status,stage")
+    .in("state", ["starting", "identified"])
+    .lt("created_at", age(120000))
+    .limit(12);
+  if (error) throw Error("Could not load interrupted checkout attempts.");
+  await Promise.all(
+    (stalled ?? []).map(async (attempt) => {
+      const { error } = await client.rpc("arena_checkout_fail", {
+        p_attempt: attempt.id,
+        p_order: attempt.provider_order_id,
+        p_status: attempt.provider_http_status,
+        p_response: null,
+        p_stage: attempt.stage,
+        p_field: null,
+        p_code: "interrupted",
+        p_may_exist: attempt.stage !== "checkout started",
+      });
+      if (error)
+        console.error("FamGateway interrupted checkout cleanup failed", {
+          attempt: attempt.id,
+        });
     }),
   );
-  const until = expiryInIst(data.expires_at_ist);
-  const validUntil = until ? Date.parse(until) : 0;
-  const link = new URL(data.upi_intent);
-  const recipient = config.recipient;
-  if (
-    !until ||
-    validUntil <= Date.now() ||
-    validUntil > Date.now() + 360000 ||
-    rupeesToPaise(data.amount) !== amount ||
-    rupeesToPaise(data.payable_amount) !== amount ||
-    data.upi_id.toLowerCase() !== recipient ||
-    link.protocol !== "upi:" ||
-    link.hostname !== "pay" ||
-    link.searchParams.get("pa")?.toLowerCase() !== recipient ||
-    rupeesToPaise(link.searchParams.get("am")) !== amount ||
-    link.searchParams.get("cu") !== "INR" ||
-    link.searchParams.get("tr") !== data.order_id
-  )
-    throw Error("Gateway order did not match the booking.");
-  return { id: data.order_id, intent: data.upi_intent, until };
+
+  const { data: unlinked, error: orphanError } = await client
+    .from("gateway_checkout_attempts")
+    .select("provider_order_id")
+    .eq("state", "orphan")
+    .order("checked_at", { ascending: true, nullsFirst: true })
+    .limit(12);
+  if (orphanError) throw Error("Could not load unlinked provider orders.");
+  await Promise.all(
+    (unlinked ?? []).map(async (row) => {
+      try {
+        await verifyOrphanOrder(row.provider_order_id);
+      } catch {
+        // Back off repeated provider or transport errors without hiding them from staff.
+        await client
+          .from("gateway_checkout_attempts")
+          .update({ checked_at: new Date().toISOString() })
+          .eq("provider_order_id", row.provider_order_id)
+          .eq("state", "orphan");
+        console.error("FamGateway unlinked order verification failed");
+      }
+    }),
+  );
 }
 
 export async function verifyOrder(
@@ -142,12 +236,7 @@ export async function verifyOrder(
   method: "webhook" | "polling" | "staff check",
   eventUtr?: string,
 ) {
-  const provider = readVerification(
-    await request(
-      "/api/verify-order.php?" + new URLSearchParams({ order_id: order }),
-    ),
-    order,
-  );
+  const provider = await providerVerification(order);
   const client = db();
   if (provider.status === "pending") return "pending";
   if (provider.status === "expired") {

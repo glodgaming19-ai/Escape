@@ -6,12 +6,14 @@ import { db, configured, localMode } from "../../../lib/db";
 import { localSignIn } from "../../../lib/local-data";
 import {
   checkGatewayStatus,
-  createOrder,
+  checkoutDiagnostics,
   famGatewayAcceptingPayments,
   safeGatewaySettings,
   famGatewayEnabled,
   verifyOrder,
+  verifyOrphanOrder,
 } from "../../../lib/famgateway";
+import { initializeGatewayCheckout } from "../../../lib/checkout";
 import { orderId } from "../../../lib/famgateway-protocol";
 import { pushPublicKey, trustedPushEndpoint } from "../../../lib/alerts";
 import { allowedOrigin } from "../../../lib/request-origin";
@@ -213,7 +215,10 @@ export async function GET() {
   return out({
     ...Object.fromEntries(all.map(([key, value]) => [key, value.data])),
     pushKey: pushPublicKey(),
-    paymentGateway: safeGatewaySettings(),
+    paymentGateway: {
+      ...safeGatewaySettings(),
+      checkout: await checkoutDiagnostics(),
+    },
   });
 }
 export async function POST(req: NextRequest) {
@@ -330,7 +335,11 @@ export async function POST(req: NextRequest) {
       });
       if (error || data !== true)
         return fail("Please wait before checking the gateway again.", 429);
-      return out(await checkGatewayStatus());
+      const [status, checkout] = await Promise.all([
+        checkGatewayStatus(),
+        checkoutDiagnostics(),
+      ]);
+      return out({ ...status, checkout });
     }
     case "resolve reconciliation": {
       const p = z
@@ -420,28 +429,14 @@ export async function POST(req: NextRequest) {
           "This extension conflicts with availability or the session ends too soon.",
           409,
         );
-      try {
-        const order = await createOrder(e.amount);
-        const attached = await client.rpc("arena_attach_extension", {
-          p_id: e.id,
-          p_order: order.id,
-          p_expiry: order.until,
-          p_intent: order.intent,
-        });
-        if (attached.error) throw Error();
-        return out({ tracking: "/pay-extension#" + key });
-      } catch {
-        await client
-          .from("extension_requests")
-          .update({ expires_at: new Date().toISOString() })
-          .eq("id", e.id)
-          .eq("state", "pending");
-        await client.rpc("arena_expire_extensions");
-        return fail(
-          "Could not open extension checkout. No payment was requested.",
-          503,
-        );
-      }
+      const checkout = await initializeGatewayCheckout({
+        purpose: "extension",
+        id: e.id,
+        amount: e.amount,
+      });
+      return checkout.ok
+        ? out({ tracking: "/pay-extension#" + key })
+        : fail(checkout.message, 503);
     }
     case "coupon": {
       const p = z
@@ -461,6 +456,29 @@ export async function POST(req: NextRequest) {
       result = await client.from("coupons").upsert(p.data);
       target = p.data.id;
       break;
+    }
+    case "check unlinked gateway order": {
+      const p = z.object({ order: orderId }).safeParse(body);
+      if (!p.success || !famGatewayEnabled())
+        return fail("Invalid FamGateway order.");
+      const limit = await client.rpc("consume_limit", {
+        p_key: createHash("sha256")
+          .update("gateway-unlinked:" + user.id)
+          .digest("hex"),
+        p_max: 12,
+      });
+      if (limit.error || limit.data !== true)
+        return fail("Please wait before checking again.", 429);
+      try {
+        const state = await verifyOrphanOrder(p.data.order);
+        if (!state) return fail("Unlinked order not found.", 404);
+        return out({ state, checkout: await checkoutDiagnostics() });
+      } catch {
+        return fail(
+          "Gateway verification is unavailable. Try again later.",
+          503,
+        );
+      }
     }
     case "reconcile": {
       const p = z.object({ order: orderId }).safeParse(body);

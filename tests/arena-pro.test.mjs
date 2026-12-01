@@ -97,11 +97,94 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       { code: "22023" },
     );
 
+    const orphan = await book("quick", clock("16:30", next), "orphan", 4900);
+    await q("select arena_gateway_prepare($1)", [orphan.id]);
+    const journal = async (purpose, target, amount, order) =>
+      (
+        await first(
+          `insert into gateway_checkout_attempts(id,purpose,target_id,amount,state,provider_order_id,provider_http_status)
+         values(gen_random_uuid(),$1,$2,$3,'identified',$4,200) returning id`,
+          [purpose, target, amount, order],
+        )
+      ).id;
+    const failed = async (id, order, stage, field, mayExist = true) =>
+      (
+        await first(
+          "select arena_checkout_fail($1,$2,200,'success',$3,$4,'test_failure',$5) as state",
+          [id, order, stage, field, mayExist],
+        )
+      ).state;
+    const attach = (id) =>
+      q(
+        "select arena_checkout_attach($1,now()+interval '4 minutes','upi://pay?test=1')",
+        [id],
+      );
+
+    const orphanAttempt = await journal(
+      "booking",
+      orphan.id,
+      4900,
+      "fg_ORPHAN01",
+    );
+    assert.equal(
+      await failed(
+        orphanAttempt,
+        "fg_ORPHAN01",
+        "response validation",
+        "upi_intent cu",
+      ),
+      "orphan",
+    );
+    assert.equal((await slot("quick", "16:30", next)).state, "available");
+    assert.deepEqual(
+      await first(
+        "select state,provider_http_status,failed_validation from gateway_checkout_attempts where id=$1",
+        [orphanAttempt],
+      ),
+      {
+        state: "orphan",
+        provider_http_status: 200,
+        failed_validation: "upi_intent cu",
+      },
+    );
+    assert.equal(
+      await first(
+        "select order_id from gateway_orders where order_id='fg_ORPHAN01'",
+      ),
+      undefined,
+    );
+    await assert.rejects(attach(orphanAttempt), /not ready/);
+    const retry = await book(
+      "quick",
+      clock("16:30", next),
+      "orphan-retry",
+      4900,
+    );
+    const unknown = (
+      await first(
+        "insert into gateway_checkout_attempts(id,purpose,target_id,amount) values(gen_random_uuid(),'booking',$1,4900) returning id",
+        [retry.id],
+      )
+    ).id;
+    assert.equal(
+      await failed(unknown, null, "provider request", null),
+      "unknown",
+    );
+    assert.equal((await slot("quick", "16:30", next)).state, "available");
+
     const paid = await book("mini", isostart, "paid", 8900);
     await q("select arena_gateway_prepare($1)", [paid.id]);
-    await q(
-      "select arena_gateway_attach($1,'fg_PAID0001',8900,now()+interval '4 minutes','upi://pay?test=1')",
-      [paid.id],
+    const paidAttempt = await journal("booking", paid.id, 8900, "fg_PAID0001");
+    await attach(paidAttempt);
+    await attach(paidAttempt);
+    assert.equal(
+      await failed(paidAttempt, "fg_PAID0001", "order attachment", null),
+      "attached",
+    );
+    assert.equal(
+      (await first("select status from bookings where id=$1", [paid.id]))
+        .status,
+      "pending",
     );
     await assert.rejects(
       q("select arena_submit_upi('paid','111111111111')"),
@@ -166,9 +249,32 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         [paid.id],
       )
     ).quote;
-    await q(
-      "select arena_attach_extension($1,'fg_EXTRA001',now()+interval '4 minutes','upi://pay?test=1')",
-      [extension.id],
+    const cancelledExtension = await journal(
+      "extension",
+      extension.id,
+      4900,
+      "fg_EXTRA000",
+    );
+    assert.equal(
+      await failed(cancelledExtension, "fg_EXTRA000", "order attachment", null),
+      "orphan",
+    );
+    assert.equal(
+      (
+        await first("select state from extension_requests where id=$1", [
+          extension.id,
+        ])
+      ).state,
+      "expired",
+    );
+    const replacementExtension = (
+      await first(
+        "select arena_offer_extension($1,'quick','new-extension-secret',null) quote",
+        [paid.id],
+      )
+    ).quote;
+    await attach(
+      await journal("extension", replacementExtension.id, 4900, "fg_EXTRA001"),
     );
     assert.equal(
       await reconcile("fg_EXTRA001", 4900, "111111111112"),
@@ -225,6 +331,10 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       "unpaid",
     );
     await db.exec("set role anon");
+    await assert.rejects(q("select * from gateway_checkout_attempts"), {
+      code: "42501",
+    });
+    await assert.rejects(attach(paidAttempt), { code: "42501" });
     await assert.rejects(q("select code from gaming_tickets"), {
       code: "42501",
     });

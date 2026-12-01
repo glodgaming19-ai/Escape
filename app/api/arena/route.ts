@@ -5,14 +5,11 @@ import { db, configured } from "../../../lib/db";
 import {
   checkoutMode,
   gatewayInstructions,
+  initializeGatewayCheckout,
   testPaymentInstructions,
 } from "../../../lib/checkout";
 import { addOns, phone } from "../../../lib/customer-details";
-import {
-  createOrder,
-  famGatewayEnabled,
-  verifyOrder,
-} from "../../../lib/famgateway";
+import { famGatewayEnabled, verifyOrder } from "../../../lib/famgateway";
 import { invoicePdf, ticketQR, type Ticket } from "../../../lib/tickets";
 import { allowedOrigin } from "../../../lib/request-origin";
 export const dynamic = "force-dynamic";
@@ -265,30 +262,15 @@ export async function POST(req: NextRequest) {
     );
     let checkout;
     if (row.payment_required && mode === "gateway") {
-      try {
-        const prep = await client.rpc("arena_gateway_prepare", {
-          p_id: row.id,
-        });
-        if (prep.error) throw Error("Could not prepare payment.");
-        const order = await createOrder(row.total);
-        checkout = await gatewayInstructions(order.intent);
-        const attach = await client.rpc("arena_gateway_attach", {
-          p_id: row.id,
-          p_order: order.id,
-          p_amount: row.total,
-          p_expiry: order.until,
-          p_intent: order.intent,
-        });
-        if (attach.error) throw Error("Could not save payment order.");
-        booking.checkout_expires_at = order.until;
-        booking.payment_provider = "famgateway";
-      } catch {
-        await client.rpc("arena_gateway_failed", { p_id: row.id });
-        return fail(
-          "FamGateway could not open checkout. No payment was requested. Retry checkout or contact Escape if the problem persists.",
-          503,
-        );
-      }
+      const result = await initializeGatewayCheckout({
+        purpose: "booking",
+        id: row.id,
+        amount: row.total,
+      });
+      if (!result.ok) return fail(result.message, 503);
+      checkout = result.checkout;
+      booking.checkout_expires_at = result.until;
+      booking.payment_provider = "famgateway";
     } else checkout = row.payment_required ? testPaymentInstructions() : null;
     if (row.payment_required && !checkout) {
       await client.rpc("arena_gateway_failed", { p_id: row.id });
