@@ -26,7 +26,11 @@ type InvoiceBooking = {
 export const ticketQR = (code: string) =>
   QRCode.toDataURL(code, { width: 360, margin: 3, errorCorrectionLevel: "M" });
 
-export async function invoicePdf(booking: InvoiceBooking, ticket: Ticket) {
+export async function invoicePdf(
+  booking: InvoiceBooking,
+  ticket: Ticket,
+  routingAdjustment = 0,
+) {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([595, 842]);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -86,13 +90,21 @@ export async function invoicePdf(booking: InvoiceBooking, ticket: Ticket) {
     });
   });
   text(
-    booking.payment === "refunded" ? "Original amount" : "Total paid",
+    routingAdjustment
+      ? "Invoice total"
+      : booking.payment === "refunded"
+        ? "Original amount"
+        : "Total paid",
     48,
     287,
     12,
     true,
   );
   text("INR " + (booking.total / 100).toFixed(2), 201, 282, 24, true);
+  if (routingAdjustment) {
+    text("FamGateway routing adjustment", 48, 257, 10, false, muted);
+    text("INR " + (routingAdjustment / 100).toFixed(2), 201, 257, 11, false);
+  }
   text("Ticket validity and conditions", 48, 223, 12, true);
   text(
     "Unredeemed ticket expires " + ist(ticket.expires_at) + " IST.",

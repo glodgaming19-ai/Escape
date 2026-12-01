@@ -120,6 +120,19 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         [id],
       );
 
+    const attachAdjusted = (id, payable) =>
+      q(
+        "select arena_checkout_attach($1,now()+interval '10 minutes','upi://pay?test=1',$2)",
+        [id, payable],
+      );
+    const settle = async (order, amount, payable, reference) =>
+      (
+        await first(
+          "select arena_gateway_reconcile_amounts($1,$2,$3,$4,'webhook') as state",
+          [order, amount, payable, reference],
+        )
+      ).state;
+
     const orphanAttempt = await journal(
       "booking",
       orphan.id,
@@ -175,8 +188,15 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
     const paid = await book("mini", isostart, "paid", 8900);
     await q("select arena_gateway_prepare($1)", [paid.id]);
     const paidAttempt = await journal("booking", paid.id, 8900, "fg_PAID0001");
-    await attach(paidAttempt);
-    await attach(paidAttempt);
+    await assert.rejects(attachAdjusted(paidAttempt, 9000), /routing amount/);
+    await attachAdjusted(paidAttempt, 8901);
+    await attachAdjusted(paidAttempt, 8901);
+    assert.deepEqual(
+      await first(
+        "select amount,payable_amount,expires_at>now()+interval '9 minutes' as ten_minutes from gateway_orders where order_id='fg_PAID0001'",
+      ),
+      { amount: 8900, payable_amount: 8901, ten_minutes: true },
+    );
     assert.equal(
       await failed(paidAttempt, "fg_PAID0001", "order attachment", null),
       "attached",
@@ -190,6 +210,14 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       q("select arena_submit_upi('paid','111111111111')"),
       /provider verification/,
     );
+    await assert.rejects(
+      q("select arena_admin_booking($1,'received',null,null)", [paid.id]),
+      /UPI payment verification required/,
+    );
+    assert.equal(
+      await first("select amount from payments where booking_id=$1", [paid.id]),
+      undefined,
+    );
     const reconcile = async (order, amount, reference) =>
       (
         await first(
@@ -198,11 +226,11 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         )
       ).state;
     assert.equal(
-      await reconcile("fg_PAID0001", 8900, "111111111111"),
+      await settle("fg_PAID0001", 8900, 8901, "111111111111"),
       "verified",
     );
     assert.equal(
-      await reconcile("fg_PAID0001", 8900, "111111111111"),
+      await settle("fg_PAID0001", 8900, 8901, "111111111111"),
       "verified",
     );
     assert.equal(
@@ -213,6 +241,14 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         )
       ).n,
       1,
+    );
+    assert.equal(
+      (
+        await first("select amount from payments where booking_id=$1", [
+          paid.id,
+        ])
+      ).amount,
+      8900,
     );
     const ticket = await first(
       "select * from gaming_tickets where booking_id=$1",
@@ -273,11 +309,29 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         [paid.id],
       )
     ).quote;
-    await attach(
+    await q(
+      "update extension_requests set prior_end=now()+interval '8 minutes' where id=$1",
+      [replacementExtension.id],
+    );
+    await q(
+      "update bookings set session_end=(select prior_end from extension_requests where id=$1) where id=$2",
+      [replacementExtension.id, paid.id],
+    );
+    await attachAdjusted(
       await journal("extension", replacementExtension.id, 4900, "fg_EXTRA001"),
+      4902,
     );
     assert.equal(
-      await reconcile("fg_EXTRA001", 4900, "111111111112"),
+      (
+        await first(
+          "select expires_at=prior_end as capped from extension_requests where id=$1",
+          [replacementExtension.id],
+        )
+      ).capped,
+      true,
+    );
+    assert.equal(
+      await settle("fg_EXTRA001", 4900, 4902, "111111111112"),
       "verified",
     );
     const session = await first(
@@ -329,6 +383,82 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       (await first("select payment from bookings where id=$1", [late.id]))
         .payment,
       "unpaid",
+    );
+    for (const [index, amounts] of [
+      [0, [4900, null]],
+      [1, [4901, 4901]],
+      [2, [4900, 4902]],
+    ]) {
+      const id = "fg_MISMATCH" + index;
+      const attempt = await book(
+        "quick",
+        clock(["18:00", "18:30", "19:00"][index], next),
+        "mismatch" + index,
+        4900,
+      );
+      await q("select arena_gateway_prepare($1)", [attempt.id]);
+      await attachAdjusted(
+        await journal("booking", attempt.id, 4900, id),
+        4901,
+      );
+      assert.equal(
+        await settle(id, ...amounts, "22222222222" + index),
+        "review",
+      );
+      assert.equal(
+        (await first("select payment from bookings where id=$1", [attempt.id]))
+          .payment,
+        "unpaid",
+      );
+      assert.equal(
+        await first(
+          "select booking_id from gaming_tickets where booking_id=$1",
+          [attempt.id],
+        ),
+        undefined,
+      );
+    }
+
+    const providerExpired = await book(
+      "quick",
+      clock("20:00", next),
+      "provider-expired",
+      4900,
+    );
+    await q("select arena_gateway_prepare($1)", [providerExpired.id]);
+    const expAttempt = await journal(
+      "booking",
+      providerExpired.id,
+      4900,
+      "fg_EXPIRED01",
+    );
+    await assert.rejects(
+      q("select arena_checkout_attach($1,now(),'upi://pay?test=1',4900)", [
+        expAttempt,
+      ]),
+      { code: "P4101" },
+    );
+    await assert.rejects(
+      q(
+        "select arena_checkout_attach($1,now()+interval '12 minutes','upi://pay?test=1',4900)",
+        [expAttempt],
+      ),
+      { code: "P4102" },
+    );
+    await attachAdjusted(expAttempt, 4900);
+    assert.equal(
+      (
+        await first(
+          "select arena_gateway_mark_expired('fg_EXPIRED01') as state",
+        )
+      ).state,
+      "expired",
+    );
+    assert.equal((await slot("quick", "20:00", next)).state, "available");
+    assert.equal(
+      (await first("select arena_gateway_mark_expired('fg_PAID0001') as state"))
+        .state,
+      "verified",
     );
     await db.exec("set role anon");
     await assert.rejects(q("select * from gateway_checkout_attempts"), {

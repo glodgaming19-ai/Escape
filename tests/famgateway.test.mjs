@@ -9,6 +9,8 @@ import {
   readCreatedOrderId,
   validateCreatedOrder,
   readVerification,
+  readVerificationResponse,
+  orderTiming,
   rupeesToPaise,
   validSignature,
 } from "../lib/famgateway-protocol.ts";
@@ -35,6 +37,7 @@ test("FamGateway's published order, verification and HMAC contracts", () => {
   assert.deepEqual(readVerification(event, event.order_id), {
     status: "success",
     amount: 49900,
+    payable: null,
     utr: event.utr,
   });
   assert.deepEqual(
@@ -42,7 +45,7 @@ test("FamGateway's published order, verification and HMAC contracts", () => {
       { status: "success", data: { ...event, payable_amount: "499.00" } },
       event.order_id,
     ),
-    { status: "success", amount: 49900, utr: event.utr },
+    { status: "success", amount: 49900, payable: 49900, utr: event.utr },
   );
   assert.deepEqual(readVerification({ status: "pending" }, event.order_id), {
     status: "pending",
@@ -50,7 +53,7 @@ test("FamGateway's published order, verification and HMAC contracts", () => {
   assert.throws(() => readVerification(event, "fg_ANOTHER1"));
   assert.throws(() =>
     readVerification(
-      { status: "success", data: { ...event, payable_amount: 498 } },
+      { status: "success", data: { ...event, payable_amount: "498.111" } },
       event.order_id,
     ),
   );
@@ -125,6 +128,7 @@ test("FamGateway's tn-only checkout and its tr/tn checkout both validate", () =>
     id: published.data.order_id,
     intent: published.data.upi_intent,
     until: "2026-10-01T11:50:00.000Z",
+    payable: 5000,
   });
   assert.equal(
     parse({ upi_intent: published.data.upi_intent + "&tr=fg_7VQ9W2AC" }).id,
@@ -154,11 +158,13 @@ test("malformed orders report a sanitized field and preserve their valid provide
   for (const [data, expected] of [
     [{ order_id: "bad" }, "order_id"],
     [{ amount: "1.00" }, "amount"],
-    [{ payable_amount: "50.01" }, "payable_amount"],
+    [{ payable_amount: "49.99" }, "payable_amount"],
+    [{ payable_amount: "51.00" }, "payable_amount"],
+    [{ payable_amount: "50.01" }, "upi_intent am"],
     [{ upi_id: "other@fam" }, "upi_id"],
     [{ expires_at_ist: "31-02-2026 17:20:00" }, "expires_at_ist format"],
     [{ expires_at_ist: "01-10-2026 17:14:00" }, "expires_at_ist window"],
-    [{ expires_at_ist: "01-10-2026 17:25:00" }, "expires_at_ist window"],
+    [{ expires_at_ist: "01-10-2026 17:25:01" }, "expires_at_ist window"],
     [{ upi_intent: "https://evil.example" }, "upi_intent URL"],
     [
       { upi_intent: intent.replace("yourname@fam", "other@fam") },
@@ -199,5 +205,164 @@ test("malformed orders report a sanitized field and preserve their valid provide
       data: { ...published.data, upi_intent: null },
     }),
     published.data.order_id,
+  );
+});
+
+const withTimes = (created, expires) => ({
+  ...published,
+  data: { ...published.data, created_at_ist: created, expires_at_ist: expires },
+});
+const validateTime = (payload, at = now, requestStartedAt = at) =>
+  validateCreatedOrder(payload, 5000, "yourname@fam", at, requestStartedAt);
+
+test("five- and ten-minute IST deadlines convert to UTC across IST midnight", () => {
+  assert.equal(orderTiming(published, now).lifetimeSeconds, 300);
+  const ten = withTimes("01-10-2026 17:15:00", "01-10-2026 17:25:00");
+  assert.equal(validateTime(ten).until, "2026-10-01T11:55:00.000Z");
+  assert.deepEqual(orderTiming(ten, now), {
+    providerCreatedIst: "01-10-2026 17:15:00",
+    providerExpiresIst: "01-10-2026 17:25:00",
+    expiresUtc: "2026-10-01T11:55:00.000Z",
+    checkoutExpiresUtc: "2026-10-01T11:55:00.000Z",
+    serverUtc: "2026-10-01T11:45:00.000Z",
+    remainingSeconds: 600,
+    lifetimeSeconds: 600,
+    rejection: null,
+  });
+  const rollover = withTimes("31-12-2026 23:55:00", "01-01-2027 00:05:00");
+  const before = Date.parse("2026-12-31T18:25:00Z");
+  assert.equal(
+    validateTime(rollover, before).until,
+    "2026-12-31T18:35:00.000Z",
+  );
+  assert.equal(orderTiming(rollover, before).lifetimeSeconds, 600);
+  const utcMidnight = withTimes("01-01-2027 05:25:00", "01-01-2027 05:35:00");
+  assert.equal(
+    validateTime(utcMidnight, Date.parse("2026-12-31T23:55:00Z")).until,
+    "2027-01-01T00:05:00.000Z",
+  );
+});
+
+test("tolerates bounded provider clock skew and measured request latency without reviving expired orders", () => {
+  const ten = withTimes("01-10-2026 17:15:00", "01-10-2026 17:25:00");
+  for (const skew of [-60, -30, 30, 60]) {
+    assert.doesNotThrow(() => validateTime(ten, now + skew * 1000));
+  }
+  assert.doesNotThrow(() => validateTime(ten, now + 64_000, now + 58_000));
+  assert.equal(
+    validateTime(ten, now - 60_000).until,
+    "2026-10-01T11:54:00.000Z",
+  );
+  const elapsed = withTimes("01-10-2026 17:15:00", "01-10-2026 17:15:01");
+  assert.match(
+    orderTiming(elapsed, now, now - 2_000).rejection,
+    /lifetime elapsed/,
+  );
+  assert.match(orderTiming(ten, now - 61_000).rejection, /ahead.*60 seconds/);
+  assert.match(
+    orderTiming(ten, now + 61_000).rejection,
+    /precedes.*60 seconds/,
+  );
+  assert.match(
+    orderTiming(ten, now + 600_000).rejection,
+    /at or before the server/,
+  );
+  assert.throws(
+    () => validateTime(ten, now + 600_001),
+    CheckoutValidationError,
+  );
+  const legacy = withTimes(undefined, "01-10-2026 17:25:00");
+  assert.equal(validateTime(legacy).until, "2026-10-01T11:55:00.000Z");
+  assert.match(orderTiming(legacy, now - 1_000).rejection, /Remaining time/);
+});
+
+test("reports sanitized reasons for impossible, malformed, reversed, and oversized timestamps", () => {
+  for (const bad of [
+    "2026-10-01T11:55:00Z",
+    "31-02-2026 17:15:00",
+    "01-10-2026 24:00:00",
+    "private text",
+    0,
+    null,
+  ]) {
+    const payload = withTimes(bad, "01-10-2026 17:25:00");
+    assert.equal(orderTiming(payload, now).providerCreatedIst, null);
+    assert.match(
+      orderTiming(payload, now).rejection,
+      /creation timestamp is malformed/,
+    );
+    assert.throws(() => validateTime(payload), CheckoutValidationError);
+  }
+  assert.match(
+    orderTiming(withTimes("01-10-2026 17:15:04", "01-10-2026 17:15:03"), now)
+      .rejection,
+    /does not follow creation/,
+  );
+  assert.match(
+    orderTiming(withTimes("01-10-2026 17:15:00", "01-10-2026 17:25:01"), now)
+      .rejection,
+    /exceeds 600 seconds/,
+  );
+  assert.match(
+    orderTiming(withTimes("01-10-2026 17:15:00", undefined), now).rejection,
+    /expiration is missing or malformed/,
+  );
+});
+
+test("documented micro-paisa adjustments bind the base amount to the exact UPI amount", () => {
+  for (const offset of ["01", "99"]) {
+    const payable = "50." + offset;
+    assert.equal(
+      parse({
+        payable_amount: payable,
+        upi_intent: published.data.upi_intent.replace(
+          "am=50.00",
+          "am=" + payable,
+        ),
+      }).payable,
+      5000 + Number(offset),
+    );
+  }
+  const order_id = published.data.order_id;
+  assert.deepEqual(
+    readVerification(
+      {
+        status: "success",
+        data: {
+          order_id,
+          amount: "50.00",
+          payable_amount: "50.01",
+          utr: "123456789012",
+        },
+      },
+      order_id,
+    ),
+    { status: "success", amount: 5000, payable: 5001, utr: "123456789012" },
+  );
+});
+
+test("only provider-declared expiry is accepted from a verification timeout", () => {
+  const id = published.data.order_id;
+  assert.deepEqual(readVerificationResponse({ status: "expired" }, id, 408), {
+    status: "expired",
+  });
+  assert.deepEqual(
+    readVerificationResponse({ status: "error", code: "expired" }, id, 408),
+    { status: "expired" },
+  );
+  assert.throws(() => readVerificationResponse({ status: "pending" }, id, 408));
+  assert.throws(() =>
+    readVerificationResponse(
+      { status: "expired", order_id: "fg_WRONGNUM" },
+      id,
+      408,
+    ),
+  );
+  assert.throws(() =>
+    readVerificationResponse(
+      { status: "error", code: "upstream_timeout" },
+      id,
+      408,
+    ),
   );
 });

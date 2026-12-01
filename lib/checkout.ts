@@ -6,6 +6,8 @@ import { famGatewayConfig } from "./famgateway-config";
 import {
   CheckoutValidationError,
   famGatewayResponse,
+  orderTiming,
+  type OrderTiming,
   readCreatedOrderId,
   safeCreateResponseStatus,
   validateCreatedOrder,
@@ -22,9 +24,15 @@ export function testPaymentInstructions() {
   return localMode() ? { mode: "test" as const, uri: null, qr: null } : null;
 }
 
-export async function gatewayInstructions(intent: string) {
+export async function gatewayInstructions(intent: string, payable: number) {
   const qr = await QRCode.toDataURL(intent, { width: 240, margin: 2 });
-  return { mode: "gateway" as const, uri: intent, qr };
+  return {
+    mode: "gateway" as const,
+    uri: intent,
+    qr,
+    payable,
+    serverTime: Date.now(),
+  };
 }
 
 type CheckoutTarget =
@@ -56,6 +64,7 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
   let httpStatus: number | null = null;
   let responseStatus: ReturnType<typeof safeCreateResponseStatus> | null = null;
   let orderId: string | null = null;
+  let timing: OrderTiming | null = null;
   let mayExist = false;
   let savedAttempt = false;
   let ready:
@@ -99,6 +108,7 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
 
     stage = "provider request";
     mayExist = true;
+    const requestStartedAt = Date.now();
     const response = await famGatewayResponse(
       config.apiKey,
       "/api/create-order",
@@ -119,7 +129,9 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
     const payload: unknown = await response.json();
     responseStatus = safeCreateResponseStatus(payload);
     orderId = readCreatedOrderId(payload);
+    const validationTime = Date.now();
     if (orderId) {
+      timing = orderTiming(payload, validationTime, requestStartedAt);
       stage = "provider order persistence";
       const identified = await client
         .from("gateway_checkout_attempts")
@@ -129,6 +141,7 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
           provider_http_status: httpStatus,
           provider_response_status: responseStatus,
           provider_order_id: orderId,
+          order_timing: timing,
         })
         .eq("id", attempt)
         .eq("state", "starting")
@@ -142,11 +155,13 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
       payload,
       target.amount,
       config.recipient,
+      validationTime,
+      requestStartedAt,
     );
     stage = "QR generation";
     const checkout =
       target.purpose === "booking"
-        ? await gatewayInstructions(order.intent)
+        ? await gatewayInstructions(order.intent, order.payable)
         : null;
     ready = { until: order.until, checkout };
 
@@ -155,8 +170,26 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
       p_attempt: attempt,
       p_expiry: order.until,
       p_intent: order.intent,
+      p_payable: order.payable,
     });
-    if (attached.error) throw Error("order_attach_failed");
+    if (attached.error) {
+      const rejection =
+        attached.error.code === "P4101"
+          ? "Provider expiration elapsed before database attachment"
+          : attached.error.code === "P4102"
+            ? "Provider expiration exceeds the database clock window"
+            : null;
+      if (timing && rejection) {
+        timing = { ...timing, rejection };
+        // Keep the database reason alongside the original server measurement.
+        await client
+          .from("gateway_checkout_attempts")
+          .update({ order_timing: timing })
+          .eq("id", attempt);
+        throw new CheckoutValidationError("expires_at_ist attachment");
+      }
+      throw Error("order_attach_failed");
+    }
     return { ok: true as const, ...ready };
   } catch (error) {
     const validation =
@@ -217,6 +250,7 @@ export async function initializeGatewayCheckout(target: CheckoutTarget) {
       httpStatus,
       responseStatus,
       validation,
+      timing,
       code,
       holdReleased: released,
     });

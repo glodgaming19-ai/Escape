@@ -5,6 +5,7 @@ export type GatewayRow = {
   order_id: string;
   booking_id: string;
   amount: number;
+  payable_amount?: number | null;
   state: string;
   created_at: string;
   expires_at: string;
@@ -64,6 +65,7 @@ export function AdminPayments({
             ? "expired"
             : r.state,
       amount: r.amount,
+      payable: r.payable_amount ?? r.amount,
       method: r.method || "gateway",
       utr: r.transaction_ref || "",
       at: r.verified_at || r.created_at,
@@ -94,6 +96,7 @@ export function AdminPayments({
                   ? "cancelled"
                   : "pending",
         amount: b.total,
+        payable: null,
         method: b.payment_provider === "famgateway" ? "gateway" : "manual",
         utr: b.upi_reference || "",
         at: b.created_at,
@@ -111,7 +114,8 @@ export function AdminPayments({
     "Booking",
     "Customer",
     "Gateway order",
-    "Amount",
+    "Invoice amount",
+    "UPI amount",
     "Status",
     "UTR",
     "Date (IST)",
@@ -164,6 +168,7 @@ export function AdminPayments({
                 r.name,
                 r.order,
                 r.amount / 100,
+                r.payable === null ? "" : r.payable / 100,
                 r.state,
                 r.utr,
                 ist(r.at),
@@ -193,6 +198,7 @@ export function AdminPayments({
                 <td>{r.name}</td>
                 <td>{r.order || "—"}</td>
                 <td>{money(r.amount)}</td>
+                <td>{r.payable === null ? "—" : money(r.payable)}</td>
                 <td>
                   <span className={"status-chip " + r.state}>{r.state}</span>
                 </td>

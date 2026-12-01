@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { OrderTiming } from "../lib/famgateway-protocol";
 
 type CheckoutAttempt = {
   id: string;
@@ -15,6 +16,7 @@ type CheckoutAttempt = {
   created_at: string;
   failed_at: string | null;
   checked_at: string | null;
+  order_timing: OrderTiming | null;
 };
 
 type CheckoutDiagnostics = {
@@ -52,6 +54,7 @@ export function PaymentGatewayStatus({
   const [error, setError] = useState("");
   const config = check ?? settings;
   const checkout = diagnostics ?? config.checkout;
+  const timing = checkout.latest?.order_timing;
   const readiness = !config.configured
     ? "Setup incomplete"
     : !config.liveEnabled
@@ -202,6 +205,30 @@ export function PaymentGatewayStatus({
           </dd>
           <dt>Failed validation</dt>
           <dd>{checkout.latest.failed_validation ?? "None recorded"}</dd>
+          {timing && (
+            <>
+              <dt>Provider creation (IST)</dt>
+              <dd>{timing.providerCreatedIst ?? "Missing or invalid"}</dd>
+              <dt>Provider expiration (IST)</dt>
+              <dd>{timing.providerExpiresIst ?? "Missing or invalid"}</dd>
+              <dt>Parsed expiration (UTC)</dt>
+              <dd>{timing.expiresUtc ?? "Unavailable"}</dd>
+              {timing.checkoutExpiresUtc !== timing.expiresUtc && (
+                <>
+                  <dt>Checkout cutoff (UTC)</dt>
+                  <dd>{timing.checkoutExpiresUtc ?? "Unavailable"}</dd>
+                </>
+              )}
+              <dt>Server validation time (UTC)</dt>
+              <dd>{timing.serverUtc}</dd>
+              <dt>Remaining seconds at validation</dt>
+              <dd>{timing.remainingSeconds ?? "Unavailable"}</dd>
+              <dt>Provider-declared lifetime (seconds)</dt>
+              <dd>{timing.lifetimeSeconds ?? "Unavailable"}</dd>
+              <dt>Expiration check</dt>
+              <dd>{timing.rejection ?? "Accepted"}</dd>
+            </>
+          )}
           <dt>Recorded</dt>
           <dd>{new Date(checkout.latest.failed_at!).toLocaleString()}</dd>
         </dl>

@@ -269,7 +269,10 @@ export async function POST(req: NextRequest) {
       });
       if (!result.ok) return fail(result.message, 503);
       checkout = result.checkout;
-      booking.checkout_expires_at = result.until;
+      booking.checkout_expires_at =
+        Date.parse(result.until) < Date.parse(row.starts_at)
+          ? result.until
+          : row.starts_at;
       booking.payment_provider = "famgateway";
     } else checkout = row.payment_required ? testPaymentInstructions() : null;
     if (row.payment_required && !checkout) {
@@ -295,7 +298,7 @@ export async function POST(req: NextRequest) {
     if (!e) return fail("Extension payment not found.", 404);
     const { data: g } = await client
       .from("gateway_orders")
-      .select("order_id,intent,state")
+      .select("order_id,intent,state,payable_amount")
       .eq("extension_id", e.id)
       .maybeSingle();
     if (!g) return fail("Extension payment could not be opened.", 404);
@@ -312,6 +315,8 @@ export async function POST(req: NextRequest) {
         return fail("Payment is still being checked.", 503);
       }
     }
+    if (state === "pending" && Date.parse(e.expires_at) <= Date.now())
+      state = "expired";
     return out({
       state,
       reference: b?.reference,
@@ -322,7 +327,7 @@ export async function POST(req: NextRequest) {
         body.poll !== true &&
         state === "pending" &&
         checkoutMode() === "gateway"
-          ? await gatewayInstructions(g.intent)
+          ? await gatewayInstructions(g.intent, g.payable_amount ?? e.amount)
           : null,
     });
   }
@@ -345,7 +350,6 @@ export async function POST(req: NextRequest) {
       return out({ state: g.state });
     try {
       const state = await verifyOrder(g.order_id, "polling");
-      if (state === "expired") await client.rpc("arena_expire_checkout");
       return out({ state });
     } catch {
       return fail("Payment is still being checked.", 503);
@@ -486,9 +490,21 @@ export async function POST(req: NextRequest) {
         .select("upi_reference")
         .eq("id", data.id)
         .single();
+      const { data: orders, error: orderError } = await client
+        .from("gateway_orders")
+        .select("amount,payable_amount")
+        .eq("booking_id", data.id)
+        .eq("state", "verified");
+      if (orderError) return fail("Could not load the invoice payments.", 503);
+      const routingAdjustment = (orders ?? []).reduce(
+        (sum, order) =>
+          sum + (order.payable_amount ?? order.amount) - order.amount,
+        0,
+      );
       const pdf = await invoicePdf(
         { ...data, upi_reference: reference?.upi_reference ?? null },
         ticket,
+        routingAdjustment,
       );
       return new Response(new Uint8Array(pdf).buffer, {
         headers: {
@@ -533,7 +549,7 @@ export async function POST(req: NextRequest) {
       data.payment_provider === "famgateway"
         ? await client
             .from("gateway_orders")
-            .select("intent,state")
+            .select("intent,state,payable_amount")
             .eq("booking_id", data.id)
             .eq("purpose", "booking")
             .maybeSingle()
@@ -552,7 +568,10 @@ export async function POST(req: NextRequest) {
       gatewayState: gateway?.state ?? null,
       checkout:
         payable && gateway?.state === "pending" && checkoutMode() === "gateway"
-          ? await gatewayInstructions(gateway.intent)
+          ? await gatewayInstructions(
+              gateway.intent,
+              gateway.payable_amount ?? data.total,
+            )
           : payable && data.payment_provider !== "famgateway"
             ? testPaymentInstructions()
             : null,

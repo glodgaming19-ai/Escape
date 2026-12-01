@@ -157,7 +157,7 @@ export async function GET() {
     gateway: client
       .from("gateway_orders")
       .select(
-        "order_id,booking_id,amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose",
+        "order_id,booking_id,amount,payable_amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose",
       )
       .order("created_at", { ascending: false }),
     tickets: client

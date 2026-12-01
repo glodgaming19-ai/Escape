@@ -8,6 +8,8 @@ export type CheckoutDetails = {
   mode: "test" | "upi" | "gateway";
   uri: string | null;
   qr: string | null;
+  payable?: number;
+  serverTime?: number;
 };
 
 export function CheckoutCard({
@@ -30,10 +32,13 @@ export function CheckoutCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const clientStart = performance.now();
+    const serverStart = details.serverTime ?? Date.now();
+    const tick = () => setNow(serverStart + performance.now() - clientStart);
+    tick();
+    const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [details.serverTime]);
   const callbacks = useRef({ check, complete });
   useEffect(() => {
     callbacks.current = { check, complete };
@@ -43,6 +48,11 @@ export function CheckoutCard({
     if (details.mode !== "gateway") return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    const pollUntil =
+      performance.now() +
+      Date.parse(expires) -
+      (details.serverTime ?? Date.now()) +
+      30000;
     async function poll() {
       if (stopped) return;
       try {
@@ -53,7 +63,7 @@ export function CheckoutCard({
           return;
         }
       } catch {}
-      if (!stopped && Date.now() < Date.parse(expires) + 30000)
+      if (!stopped && performance.now() < pollUntil)
         timer = setTimeout(poll, 5000);
     }
     timer = setTimeout(poll, 5000);
@@ -61,8 +71,9 @@ export function CheckoutCard({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [details.mode, expires]);
+  }, [details.mode, details.serverTime, expires]);
   const remaining = Math.max(0, Math.ceil((Date.parse(expires) - now) / 1000));
+  const payable = details.payable ?? total;
   const expired = state === "expired" || (now > 0 && remaining === 0);
   return (
     <section className="checkout-card">
@@ -74,8 +85,14 @@ export function CheckoutCard({
           <h3>{details.mode === "test" ? "Test checkout" : "Pay using UPI"}</h3>
           <p>Amount due</p>
         </div>
-        <strong>{money(total)}</strong>
+        <strong>{money(payable)}</strong>
       </div>
+      {details.mode === "gateway" && payable > total && (
+        <p>
+          Booking total {money(total)}. The UPI amount includes a FamGateway
+          routing adjustment of {money(payable - total)}.
+        </p>
+      )}
       {state === "verified" ? (
         <p className="payment-state" role="status">
           Payment verified. Your ticket is ready.

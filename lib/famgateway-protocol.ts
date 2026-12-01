@@ -23,6 +23,78 @@ export function expiryInIst(value: string) {
     : null;
 }
 
+const maxOrderLifetimeMs = 600_000;
+const maxClockSkewMs = 60_000;
+
+function timestamp(value: unknown) {
+  const parsed = typeof value === "string" ? expiryInIst(value) : null;
+  return {
+    ist: parsed ? (value as string) : null,
+    utc: parsed,
+    status: parsed ? "valid" : value === undefined ? "missing" : "malformed",
+  };
+}
+
+export function orderTiming(
+  payload: unknown,
+  now: number,
+  requestStartedAt = now,
+) {
+  const data = orderEnvelope.safeParse(payload).data?.data;
+  const created = timestamp(data?.created_at_ist);
+  const expires = timestamp(data?.expires_at_ist);
+  const end = expires.utc === null ? null : Date.parse(expires.utc);
+  const start = created.utc === null ? null : Date.parse(created.utc);
+  const remaining = end === null ? null : end - now;
+  const lifetime = end === null || start === null ? null : end - start;
+  // A fast provider clock must not extend checkout beyond the declared TTL
+  // measured from our request. Use the earlier of these two deadlines.
+  const checkoutEnd =
+    end === null || lifetime === null || lifetime <= 0
+      ? end
+      : Math.min(end, requestStartedAt + lifetime);
+
+  let rejection: string | null = null;
+  if (remaining === null)
+    rejection = "Provider expiration is missing or malformed";
+  else if (remaining <= 0)
+    rejection = "Provider expiration is at or before the server time";
+  else if (created.status === "malformed")
+    rejection = "Provider creation timestamp is malformed";
+  else if (lifetime !== null && lifetime <= 0)
+    rejection = "Provider expiration does not follow creation";
+  else if (lifetime !== null && lifetime > maxOrderLifetimeMs)
+    rejection = "Provider-declared lifetime exceeds 600 seconds";
+  else if (start !== null && start > now + maxClockSkewMs)
+    rejection =
+      "Provider creation is ahead of the server clock by more than 60 seconds";
+  else if (start !== null && start < requestStartedAt - maxClockSkewMs)
+    rejection =
+      "Provider creation precedes the order request by more than 60 seconds";
+  else if (
+    remaining >
+    maxOrderLifetimeMs + (start === null ? 0 : maxClockSkewMs)
+  )
+    rejection =
+      "Remaining time exceeds the maximum for the available timestamps";
+  else if (checkoutEnd !== null && checkoutEnd <= now)
+    rejection = "Provider-declared lifetime elapsed during the order request";
+
+  return {
+    providerCreatedIst: created.ist,
+    providerExpiresIst: expires.ist,
+    expiresUtc: expires.utc,
+    checkoutExpiresUtc:
+      checkoutEnd === null ? null : new Date(checkoutEnd).toISOString(),
+    serverUtc: new Date(now).toISOString(),
+    remainingSeconds: remaining === null ? null : remaining / 1000,
+    lifetimeSeconds: lifetime === null ? null : lifetime / 1000,
+    rejection,
+  };
+}
+
+export type OrderTiming = ReturnType<typeof orderTiming>;
+
 export function validSignature(
   raw: string | Buffer,
   signature: string | null,
@@ -118,6 +190,7 @@ export function validateCreatedOrder(
   amount: number,
   recipient: string,
   now = Date.now(),
+  requestStartedAt = now,
 ) {
   const reject = (field: string): never => {
     throw new CheckoutValidationError(field);
@@ -131,19 +204,19 @@ export function validateCreatedOrder(
   const id = readCreatedOrderId(payload);
   if (!id) return reject("order_id");
   if (rupeesToPaise(data.amount) !== amount) reject("amount");
-  if (rupeesToPaise(data.payable_amount) !== amount) reject("payable_amount");
+  const payable = rupeesToPaise(data.payable_amount);
+  // FamGateway ACE uses routing slots from +0 through +99 paise.
+  if (payable === null || payable < amount || payable > amount + 99)
+    return reject("payable_amount");
   if (
     typeof data.upi_id !== "string" ||
     data.upi_id.toLowerCase() !== recipient
   )
     reject("upi_id");
 
-  const until =
-    typeof data.expires_at_ist === "string" && expiryInIst(data.expires_at_ist);
-  if (!until) return reject("expires_at_ist format");
-  const deadline = Date.parse(until);
-  if (deadline <= now || deadline > now + 360000)
-    reject("expires_at_ist window");
+  const timing = orderTiming(payload, now, requestStartedAt);
+  if (!timing.checkoutExpiresUtc) return reject("expires_at_ist format");
+  if (timing.rejection) reject("expires_at_ist window");
 
   const intent = data.upi_intent;
   if (
@@ -174,7 +247,7 @@ export function validateCreatedOrder(
   }
   if (link.searchParams.get("pa")?.toLowerCase() !== recipient)
     reject("upi_intent pa");
-  if (rupeesToPaise(link.searchParams.get("am")) !== amount)
+  if (rupeesToPaise(link.searchParams.get("am")) !== payable)
     reject("upi_intent am");
   if (link.searchParams.get("cu") !== "INR") reject("upi_intent cu");
   // The API reference uses tn alone. Other examples include both tn and tr.
@@ -184,7 +257,7 @@ export function validateCreatedOrder(
   if (note !== null && note !== id) reject("upi_intent tn");
   if (reference === null && note === null) reject("upi_intent order reference");
 
-  return { id, intent, until };
+  return { id, intent, until: timing.checkoutExpiresUtc, payable };
 }
 
 const statusDetails = z.object({
@@ -202,19 +275,46 @@ export function readVerification(payload: unknown, expectedOrder: string) {
     })
     .passthrough()
     .parse(payload);
-  if (envelope.status !== "success")
+  if (envelope.status !== "success") {
+    const reported = envelope.data?.order_id ?? envelope.order_id;
+    if (reported !== undefined && reported !== expectedOrder)
+      throw Error("Verification order does not match.");
     return { status: envelope.status } as const;
+  }
   const detail = envelope.data ?? statusDetails.parse(envelope);
-  const amount = rupeesToPaise(detail.amount ?? detail.payable_amount);
+  const amount = rupeesToPaise(detail.amount);
+  const payable = rupeesToPaise(detail.payable_amount);
   if (
     detail.order_id !== expectedOrder ||
-    amount === null ||
     !detail.utr ||
-    (detail.payable_amount != null &&
-      rupeesToPaise(detail.payable_amount) !== amount)
+    (amount === null && payable === null) ||
+    (detail.amount !== undefined && (amount === null || amount <= 0)) ||
+    (detail.payable_amount !== undefined && (payable === null || payable <= 0))
   )
     throw Error("Could not verify order details.");
-  return { status: "success" as const, amount, utr: detail.utr };
+  return { status: "success" as const, amount, payable, utr: detail.utr };
+}
+
+export function readVerificationResponse(
+  payload: unknown,
+  order: string,
+  status: number,
+) {
+  if (
+    status === 408 &&
+    payload &&
+    typeof payload === "object" &&
+    "status" in payload &&
+    payload.status === "error" &&
+    "code" in payload &&
+    payload.code === "expired"
+  ) {
+    return readVerification({ ...payload, status: "expired" }, order);
+  }
+  const verification = readVerification(payload, order);
+  if (status === 408 && verification.status !== "expired")
+    throw new FamGatewayResponseError(status);
+  return verification;
 }
 
 export class FamGatewayResponseError extends Error {

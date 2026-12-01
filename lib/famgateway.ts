@@ -1,9 +1,9 @@
 import { db, localMode } from "./db";
 import { famGatewayConfig } from "./famgateway-config";
 import {
-  famGatewayRequest,
+  famGatewayResponse,
   FamGatewayResponseError,
-  readVerification,
+  readVerificationResponse,
 } from "./famgateway-protocol";
 
 export const famGatewayEnabled = () => famGatewayConfig().configured;
@@ -11,12 +11,6 @@ export const famGatewayEnabled = () => famGatewayConfig().configured;
 export function famGatewayAcceptingPayments() {
   const config = famGatewayConfig();
   return config.configured && config.liveEnabled;
-}
-
-function request(path: string, body?: object) {
-  const config = famGatewayConfig();
-  if (!config.configured) throw Error("FamGateway is not configured.");
-  return famGatewayRequest(config.apiKey, path, body);
 }
 
 export function safeGatewaySettings() {
@@ -58,12 +52,8 @@ export async function checkGatewayStatus() {
     if (error) credentials = "inconclusive";
     if (data) {
       try {
-        const payload = await request(
-          "/api/verify-order.php?" +
-            new URLSearchParams({ order_id: data.order_id }),
-        );
+        await providerVerification(data.order_id);
         reachable = true;
-        readVerification(payload, data.order_id);
         credentials = "accepted";
       } catch (error) {
         if (error instanceof FamGatewayResponseError) {
@@ -103,7 +93,7 @@ export async function reconcileRecentOrders() {
 }
 
 const diagnosticFields =
-  "id,purpose,state,stage,failed_validation,error_code,provider_http_status,provider_response_status,provider_order_id,created_at,failed_at,checked_at";
+  "id,purpose,state,stage,failed_validation,error_code,provider_http_status,provider_response_status,provider_order_id,created_at,failed_at,checked_at,order_timing";
 
 export async function checkoutDiagnostics() {
   if (localMode()) return { available: true, latest: null, open: [] };
@@ -170,11 +160,19 @@ export async function verifyOrphanOrder(order: string, eventUtr?: string) {
 }
 
 async function providerVerification(order: string) {
-  return readVerification(
-    await request(
-      "/api/verify-order.php?" + new URLSearchParams({ order_id: order }),
-    ),
+  const config = famGatewayConfig();
+  if (!config.configured) throw Error("FamGateway is not configured.");
+  const response = await famGatewayResponse(
+    config.apiKey,
+    "/api/verify-order.php?" + new URLSearchParams({ order_id: order }),
+  );
+  if (!response.ok && response.status !== 408)
+    throw new FamGatewayResponseError(response.status);
+  // Accept the documented 408 expired reply, without accepting a proxy timeout.
+  return readVerificationResponse(
+    await response.json(),
     order,
+    response.status,
   );
 }
 
@@ -240,18 +238,18 @@ export async function verifyOrder(
   const client = db();
   if (provider.status === "pending") return "pending";
   if (provider.status === "expired") {
-    await client
-      .from("gateway_orders")
-      .update({ state: "expired" })
-      .eq("order_id", order)
-      .eq("state", "pending");
-    return "expired";
+    const { data, error } = await client.rpc("arena_gateway_mark_expired", {
+      p_order: order,
+    });
+    if (error) throw Error("Could not release the expired checkout.");
+    return data as "expired" | "verified" | "review";
   }
   if (!("utr" in provider) || (eventUtr && provider.utr !== eventUtr))
     throw Error("Verification mismatch");
-  const { data, error } = await client.rpc("arena_gateway_reconcile", {
+  const { data, error } = await client.rpc("arena_gateway_reconcile_amounts", {
     p_order: order,
     p_amount: provider.amount,
+    p_payable: provider.payable,
     p_utr: provider.utr,
     p_method: method,
   });
