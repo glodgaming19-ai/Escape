@@ -35,6 +35,14 @@ type Receipt = {
   session_end: string | null;
   session_paused_at?: string | null;
 };
+class ArenaRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 export async function send(payload: Record<string, unknown>) {
   const res = await fetch("/api/arena", {
     method: "POST",
@@ -42,7 +50,7 @@ export async function send(payload: Record<string, unknown>) {
     body: JSON.stringify(payload),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error);
+  if (!res.ok) throw new ArenaRequestError(data.error, res.status);
   return data;
 }
 const today = () =>
@@ -271,8 +279,10 @@ export function Booking({
         }),
       );
     } catch (e) {
-      setSlot(undefined);
-      setStep(3);
+      if (e instanceof ArenaRequestError && e.status === 409) {
+        setSlot(undefined);
+        setStep(3);
+      }
       setError((e as Error).message);
     } finally {
       setLoading(false);
@@ -291,7 +301,9 @@ export function Booking({
         <h2>
           {receipt.checkout
             ? "Complete your booking"
-            : "Booking request submitted"}
+            : receipt.booking.payment === "received"
+              ? "Booking confirmed"
+              : "Booking request submitted"}
         </h2>
         <p>
           {receipt.booking.upi_state === "submitted"
@@ -741,19 +753,28 @@ export function Booking({
             <dd>{money(currentCoupon?.total ?? planTotal(selected))}</dd>
           </dl>
           <p>
-            {checkoutEnabled &&
-            (currentCoupon?.total ?? planTotal(selected)) > 0
-              ? "Continue to checkout to hold this slot and review the payment instructions."
-              : "Your request will be unpaid and pending confirmation."}
+            {(currentCoupon?.total ?? planTotal(selected)) > 0
+              ? checkoutEnabled
+                ? "Continue to checkout to hold this slot and review the payment instructions."
+                : "Online checkout is currently unavailable. Retry when payments are available or contact Escape."
+              : "There is no payment due for this booking."}
           </p>
-          <button className="button" disabled={loading} onClick={submit}>
-            {loading
-              ? "Reserving…"
-              : checkoutEnabled &&
-                  (currentCoupon?.total ?? planTotal(selected)) > 0
-                ? "Continue to Checkout"
-                : "Submit Booking Request"}
-          </button>
+          <div className="actions">
+            <button className="button" disabled={loading} onClick={submit}>
+              {loading
+                ? "Reserving…"
+                : (currentCoupon?.total ?? planTotal(selected)) > 0
+                  ? error
+                    ? "Retry Checkout"
+                    : "Continue to Checkout"
+                  : "Submit Booking"}
+            </button>
+            {(error || !checkoutEnabled) && (
+              <Link className="button secondary" href="/contact">
+                Contact Escape
+              </Link>
+            )}
+          </div>
         </>
       )}
       {error && (

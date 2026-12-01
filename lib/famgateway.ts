@@ -1,29 +1,89 @@
-import { db } from "./db";
+import { db, localMode } from "./db";
+import { famGatewayConfig } from "./famgateway-config";
 import {
   expiryInIst,
   famGatewayRequest,
+  FamGatewayResponseError,
   orderResponse,
   readVerification,
   rupeesToPaise,
 } from "./famgateway-protocol";
 
-export function famGatewayEnabled() {
-  if (
-    !process.env.FAMGATEWAY_API_KEY ||
-    !process.env.ESCAPE_UPI_ID ||
-    !process.env.SITE_URL
-  )
-    return false;
-  try {
-    return new URL(process.env.SITE_URL).protocol === "https:";
-  } catch {
-    return false;
-  }
+export const famGatewayEnabled = () => famGatewayConfig().configured;
+
+export function famGatewayAcceptingPayments() {
+  const config = famGatewayConfig();
+  return config.configured && config.liveEnabled;
 }
 
 function request(path: string, body?: object) {
-  if (!famGatewayEnabled()) throw Error("FamGateway is not configured.");
-  return famGatewayRequest(process.env.FAMGATEWAY_API_KEY!, path, body);
+  const config = famGatewayConfig();
+  if (!config.configured) throw Error("FamGateway is not configured.");
+  return famGatewayRequest(config.apiKey, path, body);
+}
+
+export function safeGatewaySettings() {
+  const config = famGatewayConfig();
+  return {
+    apiKeyPresent: Boolean(config.apiKey),
+    receivingIdPresent: Boolean(config.recipient),
+    receivingIdValid: config.receivingIdValid,
+    siteUrlValid: Boolean(config.origin),
+    callbackUrl: config.callbackUrl,
+    configured: config.configured,
+    liveEnabled: config.liveEnabled,
+  };
+}
+
+export async function checkGatewayStatus() {
+  const config = safeGatewaySettings();
+  let reachable = false;
+  let credentials: "unchecked" | "accepted" | "rejected" | "inconclusive" =
+    "unchecked";
+  try {
+    const response = await fetch("https://famgateway.in/status.php", {
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(4500),
+    });
+    reachable = response.ok;
+    void response.body?.cancel().catch(() => {});
+  } catch {}
+
+  // Check an existing order without creating an order or reconciling a payment.
+  if (config.configured && !localMode()) {
+    const { data, error } = await db()
+      .from("gateway_orders")
+      .select("order_id")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) credentials = "inconclusive";
+    if (data) {
+      try {
+        const payload = await request(
+          "/api/verify-order.php?" +
+            new URLSearchParams({ order_id: data.order_id }),
+        );
+        reachable = true;
+        readVerification(payload, data.order_id);
+        credentials = "accepted";
+      } catch (error) {
+        if (error instanceof FamGatewayResponseError) {
+          reachable = true;
+          credentials = [401, 403].includes(error.status)
+            ? "rejected"
+            : "inconclusive";
+        } else credentials = "inconclusive";
+      }
+    }
+  }
+  return {
+    ...config,
+    reachable,
+    credentials,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 export async function reconcileRecentOrders() {
@@ -45,7 +105,10 @@ export async function reconcileRecentOrders() {
 }
 
 export async function createOrder(amount: number) {
-  const webhook = new URL("/api/famgateway/webhook", process.env.SITE_URL).href;
+  const config = famGatewayConfig();
+  if (!config.liveEnabled || !config.callbackUrl || !config.configured)
+    throw Error("New FamGateway orders are disabled.");
+  const webhook = config.callbackUrl;
   const { data } = orderResponse.parse(
     await request("/api/create-order", {
       amount: amount / 100,
@@ -55,7 +118,7 @@ export async function createOrder(amount: number) {
   const until = expiryInIst(data.expires_at_ist);
   const validUntil = until ? Date.parse(until) : 0;
   const link = new URL(data.upi_intent);
-  const recipient = process.env.ESCAPE_UPI_ID!.trim().toLowerCase();
+  const recipient = config.recipient;
   if (
     !until ||
     validUntil <= Date.now() ||

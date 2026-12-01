@@ -2,9 +2,16 @@ import type { Metadata } from "next";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/space-grotesk/wght.css";
 import "./style.css";
-const site = process.env.SITE_URL || "http://localhost:3000";
+function metadataOrigin() {
+  try {
+    const site = new URL(process.env.SITE_URL ?? "");
+    if (site.protocol === "http:" || site.protocol === "https:")
+      return new URL(site.origin);
+  } catch {}
+  return new URL("http://localhost:3000");
+}
 export const metadata: Metadata = {
-  metadataBase: new URL(site),
+  metadataBase: metadataOrigin(),
   title: {
     default: "Escape Gaming Arena — PS5 & GTA VI Gaming in Pune",
     template: "%s | Escape Gaming Arena",

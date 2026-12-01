@@ -5,7 +5,7 @@ import { db, configured } from "../../../lib/db";
 import {
   checkoutMode,
   gatewayInstructions,
-  paymentInstructions,
+  testPaymentInstructions,
 } from "../../../lib/checkout";
 import { addOns, phone } from "../../../lib/customer-details";
 import {
@@ -201,6 +201,21 @@ export async function POST(req: NextRequest) {
         "Check your contact details and confirm the booking conditions.",
       );
     const v = input.data;
+    const mode = checkoutMode();
+    if (v.expected > 0 && mode === "none")
+      return fail(
+        "Online checkout is unavailable. No booking was made. Try again later or contact Escape.",
+        503,
+      );
+    if (
+      v.expected > 0 &&
+      mode === "gateway" &&
+      Date.parse(v.start) <= Date.now() + 5 * 60000
+    )
+      return fail(
+        "This session starts too soon for online payment. Choose a slot more than five minutes away.",
+        409,
+      );
     const key = randomBytes(32).toString("hex");
     const localDay = new Intl.DateTimeFormat("sv-SE", {
       timeZone: "Asia/Kolkata",
@@ -218,7 +233,7 @@ export async function POST(req: NextRequest) {
         p_name: v.name,
         p_email: v.email,
         p_phone: v.phone,
-        p_payment_required: checkoutMode() !== "none",
+        p_payment_required: true,
         p_instagram: v.instagram,
         p_notes: v.notes,
         p_hash: hash(key),
@@ -249,17 +264,14 @@ export async function POST(req: NextRequest) {
       safeFields.split(",").map((field) => [field, row[field]]),
     );
     let checkout;
-    if (row.payment_required && checkoutMode() === "gateway") {
+    if (row.payment_required && mode === "gateway") {
       try {
-        if (Date.parse(row.starts_at) <= Date.now() + 5 * 60000)
-          throw Error(
-            "This session starts too soon for an online payment. Try the next slot.",
-          );
         const prep = await client.rpc("arena_gateway_prepare", {
           p_id: row.id,
         });
         if (prep.error) throw Error("Could not prepare payment.");
         const order = await createOrder(row.total);
+        checkout = await gatewayInstructions(order.intent);
         const attach = await client.rpc("arena_gateway_attach", {
           p_id: row.id,
           p_order: order.id,
@@ -270,18 +282,21 @@ export async function POST(req: NextRequest) {
         if (attach.error) throw Error("Could not save payment order.");
         booking.checkout_expires_at = order.until;
         booking.payment_provider = "famgateway";
-        checkout = await gatewayInstructions(order.intent);
       } catch {
         await client.rpc("arena_gateway_failed", { p_id: row.id });
         return fail(
-          "Payment could not be opened. Choose a time more than five minutes away and try again. No payment was requested.",
+          "FamGateway could not open checkout. No payment was requested. Retry checkout or contact Escape if the problem persists.",
           503,
         );
       }
-    } else
-      checkout = row.payment_required
-        ? await paymentInstructions(row.total, row.reference)
-        : null;
+    } else checkout = row.payment_required ? testPaymentInstructions() : null;
+    if (row.payment_required && !checkout) {
+      await client.rpc("arena_gateway_failed", { p_id: row.id });
+      return fail(
+        "Online checkout is unavailable. No payment was requested. Please try again.",
+        503,
+      );
+    }
     return out({ booking, key, checkout }, 201);
   }
   if (action === "extension status") {
@@ -322,7 +337,9 @@ export async function POST(req: NextRequest) {
       minutes: e.minutes,
       expires: e.expires_at,
       checkout:
-        body.poll !== true && state === "pending"
+        body.poll !== true &&
+        state === "pending" &&
+        checkoutMode() === "gateway"
           ? await gatewayInstructions(g.intent)
           : null,
     });
@@ -552,10 +569,10 @@ export async function POST(req: NextRequest) {
         : null,
       gatewayState: gateway?.state ?? null,
       checkout:
-        payable && gateway?.state === "pending"
+        payable && gateway?.state === "pending" && checkoutMode() === "gateway"
           ? await gatewayInstructions(gateway.intent)
           : payable && data.payment_provider !== "famgateway"
-            ? await paymentInstructions(data.total, data.reference)
+            ? testPaymentInstructions()
             : null,
       history: history.data ?? [],
       requests: requests.data ?? [],

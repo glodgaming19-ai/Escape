@@ -5,7 +5,10 @@ import { admin, authClient, sessionCookie } from "../../../lib/admin";
 import { db, configured, localMode } from "../../../lib/db";
 import { localSignIn } from "../../../lib/local-data";
 import {
+  checkGatewayStatus,
   createOrder,
+  famGatewayAcceptingPayments,
+  safeGatewaySettings,
   famGatewayEnabled,
   verifyOrder,
 } from "../../../lib/famgateway";
@@ -210,6 +213,7 @@ export async function GET() {
   return out({
     ...Object.fromEntries(all.map(([key, value]) => [key, value.data])),
     pushKey: pushPublicKey(),
+    paymentGateway: safeGatewaySettings(),
   });
 }
 export async function POST(req: NextRequest) {
@@ -317,6 +321,17 @@ export async function POST(req: NextRequest) {
   let result: { error: { code?: string } | null };
   let target = "";
   switch (body?.action) {
+    case "check payment gateway": {
+      const { data, error } = await client.rpc("consume_limit", {
+        p_key: createHash("sha256")
+          .update("gateway-diagnostics:" + user.id)
+          .digest("hex"),
+        p_max: 12,
+      });
+      if (error || data !== true)
+        return fail("Please wait before checking the gateway again.", 429);
+      return out(await checkGatewayStatus());
+    }
     case "resolve reconciliation": {
       const p = z
         .object({ order: orderId, note: z.string().trim().min(5).max(500) })
@@ -389,9 +404,9 @@ export async function POST(req: NextRequest) {
     }
     case "offer extension": {
       const input = z.object({ id: uuid, plan: text(48) }).safeParse(body);
-      if (!input.success || !famGatewayEnabled())
+      if (!input.success || !famGatewayAcceptingPayments())
         return fail(
-          "FamGateway must be configured before creating paid extensions.",
+          "Live FamGateway payments must be enabled before creating paid extensions.",
         );
       const key = randomBytes(32).toString("hex");
       const { data: e, error } = await client.rpc("arena_offer_extension", {

@@ -78,6 +78,14 @@ export function readVerification(payload: unknown, expectedOrder: string) {
   return { status: "success" as const, amount, utr: detail.utr };
 }
 
+export class FamGatewayResponseError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super("FamGateway request failed.");
+    this.status = status;
+  }
+}
+
 export async function famGatewayRequest(
   apiKey: string,
   path: string,
@@ -95,6 +103,6 @@ export async function famGatewayRequest(
     cache: "no-store",
     signal: AbortSignal.timeout(6500),
   });
-  if (!request.ok) throw Error("FamGateway request failed.");
+  if (!request.ok) throw new FamGatewayResponseError(request.status);
   return await request.json();
 }

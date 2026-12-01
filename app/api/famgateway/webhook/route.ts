@@ -18,7 +18,7 @@ export async function POST(request: Request) {
     !validSignature(
       raw,
       request.headers.get("x-famgateway-signature"),
-      process.env.FAMGATEWAY_API_KEY!,
+      process.env.FAMGATEWAY_API_KEY!.trim(),
     )
   )
     return Response.json({ error: "Invalid signature." }, { status: 401 });

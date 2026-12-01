@@ -20,6 +20,10 @@ import {
   Wallet,
 } from "lucide-react";
 import { Brand } from "./ui";
+import {
+  PaymentGatewayStatus,
+  type PaymentGatewaySettings,
+} from "./payment-gateway-settings";
 import { BrowserAlerts } from "./browser-alerts";
 import { AdminOverview } from "./admin-overview";
 import { AdminPayments, type GatewayRow } from "./admin-payments";
@@ -129,6 +133,7 @@ type Data = {
   payments: { booking_id: string; amount: number; created_at: string }[];
   inbox: Row[];
   pushKey: string | null;
+  paymentGateway: PaymentGatewaySettings;
   notifications: {
     id: number;
     message: string;
@@ -768,6 +773,9 @@ export function Dashboard({
             )
           ) : (
             <>
+              {tab === "Settings" && (
+                <PaymentGatewayStatus settings={data.paymentGateway} />
+              )}
               <BrowserAlerts
                 notices={data.notifications}
                 pushKey={data.pushKey}
