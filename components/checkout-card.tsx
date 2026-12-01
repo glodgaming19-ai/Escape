@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 import { CreditCard, ShieldCheck } from "lucide-react";
 import { money } from "../lib/content";
 
 export type CheckoutDetails = {
-  mode: "test" | "upi";
+  mode: "test" | "upi" | "gateway";
   uri: string | null;
   qr: string | null;
 };
@@ -14,11 +15,15 @@ export function CheckoutCard({
   total,
   expires,
   submit,
+  check,
+  complete,
 }: {
   details: CheckoutDetails;
   total: number;
   expires: string;
   submit: (reference: string) => Promise<void>;
+  check?: () => Promise<string>;
+  complete?: (state: string) => void;
 }) {
   const [now, setNow] = useState(0);
   const [reference, setReference] = useState("");
@@ -29,8 +34,36 @@ export function CheckoutCard({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+  const callbacks = useRef({ check, complete });
+  useEffect(() => {
+    callbacks.current = { check, complete };
+  }, [check, complete]);
+  const [state, setState] = useState("pending");
+  useEffect(() => {
+    if (details.mode !== "gateway") return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (stopped) return;
+      try {
+        const next = await callbacks.current.check?.();
+        if (!stopped && next && next !== "pending") {
+          setState(next);
+          callbacks.current.complete?.(next);
+          return;
+        }
+      } catch {}
+      if (!stopped && Date.now() < Date.parse(expires) + 30000)
+        timer = setTimeout(poll, 5000);
+    }
+    timer = setTimeout(poll, 5000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [details.mode, expires]);
   const remaining = Math.max(0, Math.ceil((Date.parse(expires) - now) / 1000));
-  const expired = now > 0 && remaining === 0;
+  const expired = state === "expired" || (now > 0 && remaining === 0);
   return (
     <section className="checkout-card">
       <div className="checkout-head">
@@ -43,11 +76,25 @@ export function CheckoutCard({
         </div>
         <strong>{money(total)}</strong>
       </div>
-      {expired ? (
-        <p role="alert">
-          Your payment window expired. If you already paid, contact Escape with
-          your booking reference.
+      {state === "verified" ? (
+        <p className="payment-state" role="status">
+          Payment verified. Your ticket is ready.
         </p>
+      ) : state === "review" ? (
+        <p role="status">
+          Payment reached Escape and needs review. Keep your private booking
+          link and contact staff before paying again.
+        </p>
+      ) : expired ? (
+        <div>
+          <p role="alert">
+            Your payment window expired. If you already paid, contact Escape
+            with your booking reference.
+          </p>
+          <Link className="button secondary" href="/book">
+            Choose Another Slot
+          </Link>
+        </div>
       ) : (
         <>
           {now > 0 && (
@@ -84,46 +131,57 @@ export function CheckoutCard({
               </div>
             </div>
           )}
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              setError("");
-              try {
-                await submit(reference);
-              } catch (error) {
-                setError((error as Error).message);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <label>
-              12-digit UPI reference (UTR)
-              <input
-                required
-                inputMode="numeric"
-                autoComplete="off"
-                pattern="[0-9]{12}"
-                maxLength={12}
-                value={reference}
-                onChange={(e) => setReference(e.target.value)}
-              />
-            </label>
-            <button className="button" disabled={busy}>
-              {busy ? "Submitting…" : "Submit for verification"}
-            </button>
-            {error && (
-              <p className="error" role="alert">
-                {error}
-              </p>
-            )}
-          </form>
+          {details.mode === "gateway" ? (
+            <p role="status" className="payment-state">
+              <span /> Waiting for payment verification
+            </p>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                setError("");
+                try {
+                  await submit(reference);
+                } catch (error) {
+                  setError((error as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <label>
+                12-digit UPI reference (UTR)
+                <input
+                  required
+                  inputMode="numeric"
+                  autoComplete="off"
+                  pattern="[0-9]{12}"
+                  maxLength={12}
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value)}
+                />
+              </label>
+              <button className="button" disabled={busy}>
+                {busy ? "Submitting…" : "Submit for verification"}
+              </button>
+              {error && (
+                <p className="error" role="alert">
+                  {error}
+                </p>
+              )}
+            </form>
+          )}
         </>
       )}
+      <Link className="text-link" href="/contact">
+        Payment help
+      </Link>
       <p className="checkout-foot">
-        <ShieldCheck size={16} /> Escape confirms your booking after checking
-        the received transfer.
+        <ShieldCheck size={16} />{" "}
+        {details.mode === "gateway"
+          ? "Your invoice and ticket unlock after FamGateway verifies the transfer."
+          : "Escape confirms your booking after checking the received transfer."}
       </p>
     </section>
   );

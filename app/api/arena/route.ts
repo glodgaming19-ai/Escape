@@ -2,8 +2,18 @@ import { createHash, randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, configured } from "../../../lib/db";
-import { checkoutMode, paymentInstructions } from "../../../lib/checkout";
+import {
+  checkoutMode,
+  gatewayInstructions,
+  paymentInstructions,
+} from "../../../lib/checkout";
 import { addOns, phone } from "../../../lib/customer-details";
+import {
+  createOrder,
+  famGatewayEnabled,
+  verifyOrder,
+} from "../../../lib/famgateway";
+import { invoicePdf, ticketQR, type Ticket } from "../../../lib/tickets";
 import { allowedOrigin } from "../../../lib/request-origin";
 export const dynamic = "force-dynamic";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -19,7 +29,7 @@ const email = z
   .transform((v) => v.toLowerCase());
 const detail = z.string().trim().min(5).max(2000);
 const safeFields =
-  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,session_start,session_end";
+  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
@@ -46,6 +56,43 @@ export async function GET(req: NextRequest) {
   if (!configured())
     return fail("Live booking is temporarily unavailable.", 503);
   const { searchParams: q } = req.nextUrl;
+  if (q.get("action") === "coupon") {
+    const input = z
+      .object({
+        plan: z.string().min(1).max(48),
+        code: z
+          .string()
+          .trim()
+          .regex(/^[a-zA-Z0-9-]{3,24}$/),
+      })
+      .safeParse({ plan: q.get("plan"), code: q.get("code") });
+    if (!input.success) return fail("Enter a valid promo code.");
+    if (!(await limit(req, "coupon", 25)))
+      return fail("Please try again in a few minutes.", 429);
+    const { data, error } = await db().rpc("arena_coupon_quote", {
+      p_plan: input.data.plan,
+      p_code: input.data.code,
+    });
+    return error
+      ? fail("That promo code is unavailable for this package.", 409)
+      : out(data);
+  }
+  if (q.get("action") === "time") {
+    const input = z
+      .object({ start: iso, plan: z.string().min(1).max(48) })
+      .safeParse({ start: q.get("start"), plan: q.get("plan") });
+    if (!input.success) return fail("Choose a valid start time.");
+    if (!(await limit(req, "slots", 180)))
+      return fail("Please try again later.", 429);
+    const client = db();
+    await client.rpc("arena_expire_checkout");
+    await client.rpc("arena_expire_extensions");
+    const { data, error } = await client.rpc("arena_slot_at", {
+      p_start: input.data.start,
+      p_plan: input.data.plan,
+    });
+    return error ? fail("Could not check this time.", 503) : out(data);
+  }
   if (q.get("action") === "slots") {
     const input = z
       .object({ date: day, plan: z.string().max(48).min(1) })
@@ -54,6 +101,7 @@ export async function GET(req: NextRequest) {
     if (!(await limit(req, "slots", 180)))
       return fail("Please try again in a few minutes.", 429);
     await db().rpc("arena_expire_checkout");
+    await db().rpc("arena_expire_extensions");
     const { data, error } = await db().rpc("arena_slots", {
       p_day: input.data.date,
       p_plan: input.data.plan,
@@ -78,6 +126,7 @@ export async function GET(req: NextRequest) {
       return fail("Please try again in a few minutes.", 429);
     const { first, last, plan } = input.data;
     await db().rpc("arena_expire_checkout");
+    await db().rpc("arena_expire_extensions");
     const { data, error } = await db().rpc("arena_days", {
       p_first: first,
       p_last: last,
@@ -108,10 +157,23 @@ export async function POST(req: NextRequest) {
       "custom",
       "giveaway",
       "payment",
+      "invoice",
+      "gateway status",
+      "extension status",
     ].includes(action)
   )
     return fail("Unknown action.", 404);
-  if (!(await limit(req, action, action === "track" ? 30 : 8)))
+  if (
+    !(await limit(
+      req,
+      action,
+      ["gateway status", "extension status"].includes(action)
+        ? 180
+        : action === "track"
+          ? 60
+          : 8,
+    ))
+  )
     return fail("Too many requests. Please try again later.", 429);
   const client = db();
   if (action === "book") {
@@ -120,6 +182,10 @@ export async function POST(req: NextRequest) {
         plan: z.string().min(1).max(48),
         start: iso,
         expected: z.number().int().min(0).max(100000000),
+        coupon: z
+          .string()
+          .regex(/^[A-Z0-9-]{3,24}$/)
+          .optional(),
         name,
         email,
         phone,
@@ -143,20 +209,25 @@ export async function POST(req: NextRequest) {
       .replaceAll("-", "");
     const reference =
       "ESC-" + localDay + "-" + randomBytes(4).toString("hex").toUpperCase();
-    const { data: created, error } = await client.rpc("arena_book_checkout", {
-      p_plan: v.plan,
-      p_start: v.start,
-      p_name: v.name,
-      p_email: v.email,
-      p_phone: v.phone,
-      p_payment_required: checkoutMode() !== "none",
-      p_instagram: v.instagram,
-      p_notes: v.notes,
-      p_hash: hash(key),
-      p_reference: reference,
-      p_eligible: v.eligible,
-      p_expected: v.expected,
-    });
+    await client.rpc("arena_expire_extensions");
+    const { data: created, error } = await client.rpc(
+      "arena_book_with_coupon",
+      {
+        p_plan: v.plan,
+        p_start: v.start,
+        p_name: v.name,
+        p_email: v.email,
+        p_phone: v.phone,
+        p_payment_required: checkoutMode() !== "none",
+        p_instagram: v.instagram,
+        p_notes: v.notes,
+        p_hash: hash(key),
+        p_reference: reference,
+        p_eligible: v.eligible,
+        p_expected: v.expected,
+        p_coupon: v.coupon ?? "",
+      },
+    );
     if (error?.code === "22023")
       return fail(
         "This package price changed. Reload the booking page and review the new price.",
@@ -177,10 +248,109 @@ export async function POST(req: NextRequest) {
     const booking = Object.fromEntries(
       safeFields.split(",").map((field) => [field, row[field]]),
     );
-    const checkout = row.payment_required
-      ? await paymentInstructions(row.total, row.reference)
-      : null;
+    let checkout;
+    if (row.payment_required && checkoutMode() === "gateway") {
+      try {
+        if (Date.parse(row.starts_at) <= Date.now() + 5 * 60000)
+          throw Error(
+            "This session starts too soon for an online payment. Try the next slot.",
+          );
+        const prep = await client.rpc("arena_gateway_prepare", {
+          p_id: row.id,
+        });
+        if (prep.error) throw Error("Could not prepare payment.");
+        const order = await createOrder(row.total);
+        const attach = await client.rpc("arena_gateway_attach", {
+          p_id: row.id,
+          p_order: order.id,
+          p_amount: row.total,
+          p_expiry: order.until,
+          p_intent: order.intent,
+        });
+        if (attach.error) throw Error("Could not save payment order.");
+        booking.checkout_expires_at = order.until;
+        booking.payment_provider = "famgateway";
+        checkout = await gatewayInstructions(order.intent);
+      } catch {
+        await client.rpc("arena_gateway_failed", { p_id: row.id });
+        return fail(
+          "Payment could not be opened. Choose a time more than five minutes away and try again. No payment was requested.",
+          503,
+        );
+      }
+    } else
+      checkout = row.payment_required
+        ? await paymentInstructions(row.total, row.reference)
+        : null;
     return out({ booking, key, checkout }, 201);
+  }
+  if (action === "extension status") {
+    if (!famGatewayEnabled())
+      return fail("Payment verification is unavailable.", 503);
+    const key = token.safeParse(body.key);
+    if (!key.success) return fail("Invalid private payment link.");
+    await client.rpc("arena_expire_extensions");
+    const { data: e } = await client
+      .from("extension_requests")
+      .select("id,booking_id,amount,expires_at,minutes")
+      .eq("token_hash", hash(key.data))
+      .maybeSingle();
+    if (!e) return fail("Extension payment not found.", 404);
+    const { data: g } = await client
+      .from("gateway_orders")
+      .select("order_id,intent,state")
+      .eq("extension_id", e.id)
+      .maybeSingle();
+    if (!g) return fail("Extension payment could not be opened.", 404);
+    const { data: b } = await client
+      .from("bookings")
+      .select("reference")
+      .eq("id", e.booking_id)
+      .single();
+    let state = g.state;
+    if (body.poll === true && ["pending", "expired"].includes(state)) {
+      try {
+        state = await verifyOrder(g.order_id, "polling");
+      } catch {
+        return fail("Payment is still being checked.", 503);
+      }
+    }
+    return out({
+      state,
+      reference: b?.reference,
+      amount: e.amount,
+      minutes: e.minutes,
+      expires: e.expires_at,
+      checkout:
+        body.poll !== true && state === "pending"
+          ? await gatewayInstructions(g.intent)
+          : null,
+    });
+  }
+  if (action === "gateway status") {
+    if (!famGatewayEnabled())
+      return fail("Payment verification is unavailable.", 503);
+    const key = token.safeParse(body.key);
+    if (!key.success) return fail("Use your private booking link.");
+    const { data: b } = await tracked(key.data);
+    if (!b || b.payment_provider !== "famgateway")
+      return fail("Payment order not found.", 404);
+    const { data: g } = await client
+      .from("gateway_orders")
+      .select("order_id,state")
+      .eq("booking_id", b.id)
+      .eq("purpose", "booking")
+      .maybeSingle();
+    if (!g) return fail("Payment order not found.", 404);
+    if (g.state === "verified" || g.state === "review")
+      return out({ state: g.state });
+    try {
+      const state = await verifyOrder(g.order_id, "polling");
+      if (state === "expired") await client.rpc("arena_expire_checkout");
+      return out({ state });
+    } catch {
+      return fail("Payment is still being checked.", 503);
+    }
   }
   if (action === "payment" || action === "giveaway") {
     const key = token.safeParse(body.key);
@@ -261,7 +431,7 @@ export async function POST(req: NextRequest) {
       .insert({ message: "New custom session request" });
     return out({ ok: true }, 201);
   }
-  if (action === "track" || action === "change") {
+  if (action === "track" || action === "change" || action === "invoice") {
     const input = token.safeParse(body.key);
     if (!input.success) return fail("Enter a valid tracking key.");
     await client.rpc("arena_expire_checkout");
@@ -297,6 +467,51 @@ export async function POST(req: NextRequest) {
       });
       return out({ ok: true });
     }
+    const { data: purchase } =
+      data.payment === "received" || data.payment === "refunded"
+        ? await client
+            .from("gaming_tickets")
+            .select("invoice_number,code,issued_at,expires_at,redeemed_at")
+            .eq("booking_id", data.id)
+            .maybeSingle()
+        : { data: null };
+    const ticket = purchase as Ticket | null;
+    if (action === "invoice") {
+      if (!ticket)
+        return fail(
+          "An invoice is available after the booking is confirmed.",
+          404,
+        );
+      const { data: reference } = await client
+        .from("bookings")
+        .select("upi_reference")
+        .eq("id", data.id)
+        .single();
+      const pdf = await invoicePdf(
+        { ...data, upi_reference: reference?.upi_reference ?? null },
+        ticket,
+      );
+      return new Response(new Uint8Array(pdf).buffer, {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition":
+            'attachment; filename="' + ticket.invoice_number + '.pdf"',
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    const ticketStatus = !ticket
+      ? null
+      : data.payment === "refunded" ||
+          ["cancelled", "rejected", "no-show"].includes(data.status)
+        ? "cancelled"
+        : ticket.redeemed_at
+          ? "redeemed"
+          : Date.parse(ticket.expires_at) <= Date.now() ||
+              Date.parse(data.ends_at) <= Date.now() ||
+              data.status === "expired"
+            ? "expired"
+            : "available";
     const [history, requests] = await Promise.all([
       client
         .from("booking_status_history")
@@ -315,11 +530,33 @@ export async function POST(req: NextRequest) {
       ["pending", "under review"].includes(data.status) &&
       data.upi_state !== "submitted" &&
       Date.parse(data.checkout_expires_at) > Date.now();
+    const { data: gateway } =
+      data.payment_provider === "famgateway"
+        ? await client
+            .from("gateway_orders")
+            .select("intent,state")
+            .eq("booking_id", data.id)
+            .eq("purpose", "booking")
+            .maybeSingle()
+        : { data: null };
     return out({
       booking: data,
-      checkout: payable
-        ? await paymentInstructions(data.total, data.reference)
+      ticket: ticket
+        ? {
+            invoice: ticket.invoice_number,
+            expires: ticket.expires_at,
+            state: ticketStatus,
+            qr:
+              ticketStatus === "available" ? await ticketQR(ticket.code) : null,
+          }
         : null,
+      gatewayState: gateway?.state ?? null,
+      checkout:
+        payable && gateway?.state === "pending"
+          ? await gatewayInstructions(gateway.intent)
+          : payable && data.payment_provider !== "famgateway"
+            ? await paymentInstructions(data.total, data.reference)
+            : null,
       history: history.data ?? [],
       requests: requests.data ?? [],
     });

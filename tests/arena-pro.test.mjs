@@ -1,0 +1,238 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
+import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
+
+test("expanded packages, shared display, coupons, verified tickets, sessions and reconciliation", async () => {
+  const db = new PGlite({ extensions: { btree_gist, pgcrypto } });
+  const q = (text, values = []) => db.query(text, values);
+  const first = async (text, values = []) => (await q(text, values)).rows[0];
+  try {
+    await db.exec(`create role anon; create role authenticated; create role service_role;
+      create schema auth; create table auth.users(id uuid primary key);
+      create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit int,allowed_mime_types text[]);`);
+    const folder = new URL("../supabase/migrations/", import.meta.url);
+    for (const name of (await readdir(folder))
+      .filter((n) => n.endsWith(".sql"))
+      .sort()) {
+      await db.exec(await readFile(new URL(name, folder), "utf8"));
+    }
+    const { start, day, next, isostart } =
+      await first(`select ((now() at time zone 'Asia/Kolkata')::date-1)::text start,
+      ((now() at time zone 'Asia/Kolkata')::date+3)::text as "day",
+      ((now() at time zone 'Asia/Kolkata')::date+4)::text as "next",
+      (date_trunc('minute',now())+interval '7 minutes')::text isostart`);
+    await q(
+      "update website_settings set value=jsonb_build_object('settings',jsonb_build_object('start',$1::text,'end',$2::text,'open',0,'close',1440))",
+      [start, next],
+    );
+    const prices = (
+      await q(
+        "select minutes,price from gaming_packages where platform='ps5' order by minutes",
+      )
+    ).rows.map((r) => [r.minutes, r.price]);
+    assert.deepEqual(prices, [
+      [15, 4900],
+      [30, 8900],
+      [60, 17000],
+      [120, 32000],
+      [180, 47000],
+      [240, 62000],
+      [300, 77000],
+      [360, 89900],
+      [480, 114900],
+      [600, 139900],
+      [720, 159900],
+      [1440, 199900],
+    ]);
+    assert.equal(
+      (await first("select price from gaming_packages where id='minecraft'"))
+        .price,
+      5000,
+    );
+    const clock = (time, date = day) => date + "T" + time + ":00+05:30";
+    const slot = async (plan, time, date) =>
+      (
+        await first("select arena_slot_at($1,$2) as slot", [
+          clock(time, date),
+          plan,
+        ])
+      ).slot;
+    assert.equal((await slot("ps5-24h", "10:00")).state, "unavailable");
+    assert.equal((await slot("ps5-24h", "00:00")).state, "unavailable");
+    await db.exec(
+      "update website_settings set value=jsonb_set(value,'{settings,overnight}','true')",
+    );
+    const overnight = await slot("ps5-24h", "10:13");
+    assert.equal(overnight.state, "available");
+    assert.equal(
+      Date.parse(overnight.ends_at) - Date.parse(overnight.starts_at),
+      86400000,
+    );
+    assert.equal((await slot("ps5-24h", "10:00", next)).state, "unavailable");
+    const book = async (plan, time, ref, amount, coupon = "") =>
+      first(
+        "select * from arena_book_with_coupon($1,$2,'Player',$3,'+919876543210','','',$4,$4,true,$5,true,$6)",
+        [plan, time, ref + "@example.test", ref, amount, coupon],
+      );
+    await book("ps5-24h", clock("10:13"), "overnight", 199900);
+    assert.equal((await slot("minecraft", "09:00", next)).state, "pending");
+    await assert.rejects(
+      book("minecraft", clock("09:00", next), "conflict", 5000),
+      { code: "23P01" },
+    );
+    await db.exec(
+      "insert into coupons(id,kind,value,max_uses,plan_id) values('ESC10','percent',10,1,'mini')",
+    );
+    assert.equal(
+      (await first("select arena_coupon_quote('mini','ESC10') quote")).quote
+        .total,
+      8010,
+    );
+    await book("mini", clock("13:00", next), "discounted", 8010, "ESC10");
+    await assert.rejects(
+      book("mini", clock("13:30", next), "duplicate-discount", 8010, "ESC10"),
+      { code: "22023" },
+    );
+
+    const paid = await book("mini", isostart, "paid", 8900);
+    await q("select arena_gateway_prepare($1)", [paid.id]);
+    await q(
+      "select arena_gateway_attach($1,'fg_PAID0001',8900,now()+interval '4 minutes','upi://pay?test=1')",
+      [paid.id],
+    );
+    await assert.rejects(
+      q("select arena_submit_upi('paid','111111111111')"),
+      /provider verification/,
+    );
+    const reconcile = async (order, amount, reference) =>
+      (
+        await first(
+          "select arena_gateway_reconcile($1,$2,$3,'webhook') as state",
+          [order, amount, reference],
+        )
+      ).state;
+    assert.equal(
+      await reconcile("fg_PAID0001", 8900, "111111111111"),
+      "verified",
+    );
+    assert.equal(
+      await reconcile("fg_PAID0001", 8900, "111111111111"),
+      "verified",
+    );
+    assert.equal(
+      (
+        await first(
+          "select count(*)::int n from payments where booking_id=$1",
+          [paid.id],
+        )
+      ).n,
+      1,
+    );
+    const ticket = await first(
+      "select * from gaming_tickets where booking_id=$1",
+      [paid.id],
+    );
+    assert.match(ticket.code, /^[a-f0-9]{64}$/);
+    const scan = async (value, redeem, early) =>
+      (
+        await first("select arena_ticket_lookup($1,$2,$3,null) result", [
+          value,
+          redeem,
+          early,
+        ])
+      ).result.state;
+    assert.equal(await scan("invalid", true, true), "invalid");
+    assert.equal(await scan(ticket.code, true, false), "wrong_time");
+    const attempts = await Promise.all([
+      scan(ticket.code, true, true),
+      scan(ticket.code, true, true),
+    ]);
+    assert.deepEqual(attempts.sort(), ["activated", "redeemed"]);
+    await q("select arena_live_action($1,'pause',null,null,'')", [paid.id]);
+    assert.ok(
+      (
+        await first("select session_paused_at from bookings where id=$1", [
+          paid.id,
+        ])
+      ).session_paused_at,
+    );
+    await q("select arena_live_action($1,'resume',null,null,'')", [paid.id]);
+    const extension = (
+      await first(
+        "select arena_offer_extension($1,'quick','extension-secret',null) quote",
+        [paid.id],
+      )
+    ).quote;
+    await q(
+      "select arena_attach_extension($1,'fg_EXTRA001',now()+interval '4 minutes','upi://pay?test=1')",
+      [extension.id],
+    );
+    assert.equal(
+      await reconcile("fg_EXTRA001", 4900, "111111111112"),
+      "verified",
+    );
+    const session = await first(
+      "select minutes,total,status,session_end from bookings where id=$1",
+      [paid.id],
+    );
+    assert.deepEqual(
+      [session.minutes, session.total, session.status],
+      [45, 13800, "started"],
+    );
+    await q(
+      "update bookings set session_end=now()+interval '30 seconds' where id=$1",
+      [paid.id],
+    );
+    await db.exec("select arena_session_tick(); select arena_session_tick()");
+    assert.equal(
+      (
+        await first(
+          "select count(*)::int n from notifications where event_key like $1",
+          [paid.id + ":%"],
+        )
+      ).n,
+      3,
+    );
+    await q("select arena_live_action($1,'complete',null,null,'')", [paid.id]);
+    assert.equal(
+      (await first("select status from bookings where id=$1", [paid.id]))
+        .status,
+      "completed",
+    );
+
+    const late = await book("mini", clock("15:00", next), "late", 8900);
+    await q("select arena_gateway_prepare($1)", [late.id]);
+    await q(
+      "select arena_gateway_attach($1,'fg_LATE0001',8900,now()+interval '4 minutes','upi://pay?test=1')",
+      [late.id],
+    );
+    await q(
+      "update bookings set checkout_expires_at=now()-interval '1 second' where id=$1",
+      [late.id],
+    );
+    await db.exec("select arena_expire_checkout()");
+    await book("minecraft", clock("15:00", next), "replacement", 5000);
+    assert.equal(
+      await reconcile("fg_LATE0001", 8900, "111111111113"),
+      "review",
+    );
+    assert.equal(
+      (await first("select payment from bookings where id=$1", [late.id]))
+        .payment,
+      "unpaid",
+    );
+    await db.exec("set role anon");
+    await assert.rejects(q("select code from gaming_tickets"), {
+      code: "42501",
+    });
+    await assert.rejects(
+      q("select arena_ticket_lookup($1,true,true,null)", [ticket.code]),
+      { code: "42501" },
+    );
+  } finally {
+    await db.close();
+  }
+});

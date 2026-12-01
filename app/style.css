@@ -1255,3 +1255,324 @@ progress {
     height: 36px;
   }
 }
+.booking-progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--cyan);
+}
+.preferred-time {
+  margin-top: 18px;
+}
+.payment-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--cyan);
+}
+.payment-state > span {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan);
+  animation: arena-pulse 1.5s infinite;
+}
+@keyframes arena-pulse {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+.digital-ticket {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: center;
+  justify-content: space-between;
+}
+.digital-ticket img {
+  border-radius: 10px;
+}
+.scanner-panel {
+  max-width: 760px;
+}
+.scanner-video {
+  width: min(100%, 540px);
+  max-height: 340px;
+  object-fit: cover;
+  border: 2px solid var(--cyan);
+  border-radius: 14px;
+  margin: 12px 0;
+}
+.scan-result {
+  border: 1px solid #e49a55;
+  background: #332439;
+  padding: 15px;
+  margin-top: 15px;
+  border-radius: 12px;
+}
+.scan-result.valid {
+  border-color: #65e7bd;
+  background: #122b33;
+}
+.live-panel h2,
+.live-clock {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.live-card {
+  margin-bottom: 14px;
+  border-color: #384563;
+}
+.live-card.urgent {
+  border-color: #ffa95d;
+  box-shadow: inset 0 0 26px #ff6b1a18;
+}
+.live-clock {
+  color: var(--cyan);
+  font-size: clamp(28px, 5vw, 52px);
+  font-variant-numeric: tabular-nums;
+}
+.live-card progress {
+  width: 100%;
+  accent-color: var(--cyan);
+  height: 10px;
+  margin: 0 0 15px;
+}
+.coupon-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.coupon-form label {
+  flex: 1 1 180px;
+  margin: 0;
+}
+.admin-shell {
+  background: radial-gradient(
+    ellipse at 79% 0%,
+    #192244 0,
+    #0d1021 35%,
+    #0b0d1b 70%
+  );
+}
+.admin-shell > aside {
+  background: #101326;
+  border-color: #252b48;
+}
+.admin-content {
+  max-width: 1900px;
+  animation: panel-enter 0.22s ease-out;
+}
+@keyframes panel-enter {
+  from {
+    opacity: 0.65;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ops-overview {
+  display: grid;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+.ops-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  flex-wrap: wrap;
+  padding: clamp(15px, 2.3vw, 25px);
+  border-radius: 18px;
+  border: 1px solid #364262;
+  background: radial-gradient(ellipse at right, #273c68, #171d3a 55%, #14182e);
+}
+.ops-hero h2 {
+  font-size: clamp(25px, 4vw, 43px);
+  margin: 6px 0;
+}
+.ops-hero p {
+  margin: 0;
+}
+.ops-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 9px;
+}
+.ops-stats article {
+  display: grid;
+  gap: 7px;
+  padding: 13px;
+  border-color: #303758;
+  background: #171c34b5;
+}
+.ops-stats svg {
+  color: var(--cyan);
+}
+.ops-stats span {
+  color: #bbc4da;
+  font-size: 12px;
+}
+.ops-stats strong {
+  font-size: clamp(17px, 2vw, 26px);
+  font-variant-numeric: tabular-nums;
+}
+.ops-insights {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.ops-insights .panel {
+  background: #151a31be;
+  border-color: #323a58;
+}
+.ops-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ops-section-head h3 {
+  margin-top: 6px;
+}
+.ops-bars {
+  height: 165px;
+  display: grid;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 4px;
+  background: repeating-linear-gradient(0deg, transparent 0 31px, #293350 32px);
+  border-radius: 7px;
+}
+.ops-bar {
+  height: 100%;
+  min-width: 14px;
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #a0adca;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.ops-bar > span {
+  width: 100%;
+  border-radius: 5px 5px 0 0;
+  background: linear-gradient(160deg, #55dcff, #6569e2);
+}
+.ops-bar:hover,
+.ops-bar[aria-pressed="true"] {
+  background: #85a7f035;
+  color: white;
+}
+.ops-bar small {
+  height: 22px;
+  font-size: 10px;
+}
+.ops-selected {
+  margin: 10px 0;
+}
+.ops-feed-item {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid #28334d;
+}
+.ops-feed-item:last-child {
+  border-bottom: 0;
+}
+.ops-feed-item strong {
+  color: var(--text);
+}
+.ops-feed-item span,
+.ops-feed-item small {
+  color: #aab7d0;
+  font-size: 12px;
+}
+.ops-feed-item small {
+  flex-basis: 100%;
+}
+.ops-skeleton {
+  display: grid;
+  gap: 12px;
+}
+.ops-skeleton i {
+  display: block;
+  width: 100%;
+  height: 65px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, #171a32, #252d51, #171a32);
+  background-size: 200%;
+  animation: skeleton-sweep 1.7s linear infinite;
+}
+@keyframes skeleton-sweep {
+  to {
+    background-position: -200% 0;
+  }
+}
+.metric-row {
+  display: contents;
+}
+.status-chip {
+  color: #f9bf76;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid #775534;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.status-chip.verified {
+  color: #84f3c6;
+  border-color: #4b7767;
+}
+.status-chip.review,
+.status-chip.failed {
+  color: #ff9caa;
+  border-color: #8f4c55;
+}
+@media (max-width: 760px) {
+  .ops-insights {
+    grid-template-columns: 1fr;
+  }
+  .ops-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-content,
+  .ops-skeleton i,
+  .payment-state span {
+    animation: none;
+  }
+}
+.calendar-free {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin: 0 0 10px;
+  font-size: 11px;
+}
+.calendar-free span {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid #375952;
+  border-radius: 10px;
+  color: #99eed0;
+  background: #19342d;
+}

@@ -160,7 +160,9 @@ export function PriceSection({ data }: { data: Arena }) {
                     key={p.id}
                   >
                     <span className="eyebrow">
-                      {p.featured?.toUpperCase() || duration(p.minutes)}
+                      {p.id === "ps5-24h"
+                        ? "SPECIAL OFFER"
+                        : p.featured?.toUpperCase() || duration(p.minutes)}
                     </span>
                     <h3>{p.name}</h3>
                     {p.image && (
@@ -173,6 +175,19 @@ export function PriceSection({ data }: { data: Arena }) {
                     )}
                     <strong>{money(planTotal(p))}</strong>
                     {p.description && <p>{p.description}</p>}
+                    {p.id === "ps5-24h" && (
+                      <p>
+                        {p.active &&
+                        data.settings.overnight &&
+                        data.settings.ps5 &&
+                        !data.settings.paused
+                          ? "Overnight sessions enabled. Check live availability."
+                          : "Overnight sessions are currently unavailable."}{" "}
+                        <Link className="text-link" href="/policies#booking">
+                          Terms
+                        </Link>
+                      </p>
+                    )}
                     <p>
                       {duration(p.minutes)} · Solo session
                       <br />
@@ -187,7 +202,8 @@ export function PriceSection({ data }: { data: Arena }) {
                     )}
                     {p.active &&
                     data.settings[p.platform as "ps5" | "pc"] &&
-                    !data.settings.paused ? (
+                    !data.settings.paused &&
+                    (p.minutes < 1440 || data.settings.overnight) ? (
                       <Link className="button" href={"/book?plan=" + p.id}>
                         Select Plan <ArrowRight size={16} />
                       </Link>

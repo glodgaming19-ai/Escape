@@ -4,6 +4,13 @@ import { z } from "zod";
 import { admin, authClient, sessionCookie } from "../../../lib/admin";
 import { db, configured, localMode } from "../../../lib/db";
 import { localSignIn } from "../../../lib/local-data";
+import {
+  createOrder,
+  famGatewayEnabled,
+  verifyOrder,
+} from "../../../lib/famgateway";
+import { orderId } from "../../../lib/famgateway-protocol";
+import { pushPublicKey, trustedPushEndpoint } from "../../../lib/alerts";
 import { allowedOrigin } from "../../../lib/request-origin";
 export const dynamic = "force-dynamic";
 const out = (data: unknown, status = 200) =>
@@ -22,6 +29,9 @@ const toggles = z
     open: minute,
     close: minute,
     paused: z.boolean(),
+    overnight: z.boolean().optional(),
+    paymentHoldMinutes: z.number().int().min(1).max(60).optional(),
+    ticketValidityDays: z.number().int().min(1).max(10).optional(),
     maintenance: z.boolean().optional(),
     maxAdvance: z.number().int().min(0).max(730).nullable().optional(),
     heroImage: z
@@ -103,7 +113,14 @@ const siteSchema = z.object({
     .optional(),
   policies: z
     .record(
-      z.enum(["booking", "terms", "cancellation", "privacy", "giveaway"]),
+      z.enum([
+        "booking",
+        "terms",
+        "cancellation",
+        "privacy",
+        "giveaway",
+        "refund",
+      ]),
       text(8000),
     )
     .optional(),
@@ -128,12 +145,23 @@ export async function GET() {
   const user = await admin();
   if (!user) return fail("Sign in required.", 401);
   const client = db();
-  await client.rpc("arena_expire_checkout");
+  await client.rpc("arena_session_tick");
+  await client.rpc("arena_expire_extensions");
   const queries = {
+    coupons: client.from("coupons").select("*").order("id"),
+    gateway: client
+      .from("gateway_orders")
+      .select(
+        "order_id,booking_id,amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose",
+      )
+      .order("created_at", { ascending: false }),
+    tickets: client
+      .from("gaming_tickets")
+      .select("booking_id,expires_at,redeemed_at"),
     bookings: client
       .from("bookings")
       .select(
-        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end",
+        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at",
       )
       .order("starts_at", { ascending: false }),
     reservations: client
@@ -179,7 +207,10 @@ export async function GET() {
   );
   if (all.some(([, value]) => value.error))
     return fail("Dashboard data could not be loaded.", 503);
-  return out(Object.fromEntries(all.map(([key, value]) => [key, value.data])));
+  return out({
+    ...Object.fromEntries(all.map(([key, value]) => [key, value.data])),
+    pushKey: pushPublicKey(),
+  });
 }
 export async function POST(req: NextRequest) {
   if (!configured() || (!localMode() && !process.env.SUPABASE_ANON_KEY))
@@ -286,6 +317,200 @@ export async function POST(req: NextRequest) {
   let result: { error: { code?: string } | null };
   let target = "";
   switch (body?.action) {
+    case "resolve reconciliation": {
+      const p = z
+        .object({ order: orderId, note: z.string().trim().min(5).max(500) })
+        .safeParse(body);
+      if (!p.success) return fail("Add a reconciliation note.");
+      const { data, error } = await client
+        .from("gateway_orders")
+        .select("state")
+        .eq("order_id", p.data.order)
+        .maybeSingle();
+      if (error || data?.state !== "review")
+        return fail("This order is not under review.", 409);
+      result = await client
+        .from("gateway_orders")
+        .update({ review_resolution: p.data.note })
+        .eq("order_id", p.data.order)
+        .eq("state", "review");
+      target = p.data.order;
+      break;
+    }
+    case "publish winner": {
+      const p = z
+        .object({ id: uuid, message: z.string().trim().min(3).max(300) })
+        .safeParse(body);
+      if (!p.success) return fail("Enter the public winner announcement.");
+      const { error } = await client.rpc("arena_publish_winner", {
+        p_id: p.data.id,
+        p_message: p.data.message,
+        p_actor: user.id,
+      });
+      return error
+        ? fail("Issue the prize ticket before publishing.", 409)
+        : out({ ok: true });
+    }
+    case "subscribe alerts": {
+      if (!pushPublicKey())
+        return fail("Background notifications are not configured.", 503);
+      const p = z
+        .object({
+          endpoint: z.string().max(1200).refine(trustedPushEndpoint),
+          keys: z.object({
+            auth: z.string().regex(/^[a-zA-Z0-9_-]{20,70}$/),
+            p256dh: z.string().regex(/^[a-zA-Z0-9_-]{40,150}$/),
+          }),
+        })
+        .safeParse(body.subscription);
+      if (!p.success)
+        return fail("This browser push subscription is unsupported.");
+      const id = createHash("sha256").update(p.data.endpoint).digest("hex");
+      const { error } = await client
+        .from("push_subscriptions")
+        .upsert({ id, owner_id: user.id, payload: p.data });
+      return error
+        ? fail("Could not save push notifications.", 503)
+        : out({ ok: true });
+    }
+    case "reissue ticket": {
+      const id = uuid.safeParse(body.id);
+      if (!id.success) return fail("Select a booking.");
+      const { error } = await client.rpc("arena_reissue_ticket", {
+        p_id: id.data,
+        p_actor: user.id,
+      });
+      return error
+        ? fail(
+            "Only an expired, unredeemed ticket on a valid booking can be reissued.",
+            409,
+          )
+        : out({ ok: true });
+    }
+    case "offer extension": {
+      const input = z.object({ id: uuid, plan: text(48) }).safeParse(body);
+      if (!input.success || !famGatewayEnabled())
+        return fail(
+          "FamGateway must be configured before creating paid extensions.",
+        );
+      const key = randomBytes(32).toString("hex");
+      const { data: e, error } = await client.rpc("arena_offer_extension", {
+        p_id: input.data.id,
+        p_plan: input.data.plan,
+        p_hash: createHash("sha256").update(key).digest("hex"),
+        p_actor: user.id,
+      });
+      if (error || !e)
+        return fail(
+          "This extension conflicts with availability or the session ends too soon.",
+          409,
+        );
+      try {
+        const order = await createOrder(e.amount);
+        const attached = await client.rpc("arena_attach_extension", {
+          p_id: e.id,
+          p_order: order.id,
+          p_expiry: order.until,
+          p_intent: order.intent,
+        });
+        if (attached.error) throw Error();
+        return out({ tracking: "/pay-extension#" + key });
+      } catch {
+        await client
+          .from("extension_requests")
+          .update({ expires_at: new Date().toISOString() })
+          .eq("id", e.id)
+          .eq("state", "pending");
+        await client.rpc("arena_expire_extensions");
+        return fail(
+          "Could not open extension checkout. No payment was requested.",
+          503,
+        );
+      }
+    }
+    case "coupon": {
+      const p = z
+        .object({
+          id: z.string().regex(/^[A-Z0-9-]{3,24}$/),
+          kind: z.enum(["fixed", "percent"]),
+          value: z.number().int().min(1).max(100000000),
+          active: z.boolean(),
+          expires_at: iso.nullable(),
+          max_uses: z.number().int().positive().nullable(),
+          plan_id: text(48).nullable(),
+          minimum: price,
+        })
+        .refine((v) => v.kind === "fixed" || v.value <= 100)
+        .safeParse(body.value);
+      if (!p.success) return fail("Enter valid promotion rules.");
+      result = await client.from("coupons").upsert(p.data);
+      target = p.data.id;
+      break;
+    }
+    case "reconcile": {
+      const p = z.object({ order: orderId }).safeParse(body);
+      if (!p.success || !famGatewayEnabled())
+        return fail("No active gateway integration for this order.");
+      try {
+        return out({ state: await verifyOrder(p.data.order, "staff check") });
+      } catch {
+        return fail(
+          "Gateway verification is unavailable. Try again later.",
+          503,
+        );
+      }
+    }
+    case "ticket": {
+      const p = z
+        .object({
+          code: z.string().trim().min(4).max(80),
+          redeem: z.boolean(),
+          early: z.boolean().default(false),
+        })
+        .safeParse(body);
+      if (!p.success) return fail("Scan a ticket or enter its booking code.");
+      const v = p.data;
+      const { data, error } = await client.rpc("arena_ticket_lookup", {
+        p_code: v.code,
+        p_redeem: v.redeem,
+        p_early: v.early,
+        p_actor: user.id,
+      });
+      return error ? fail("Could not validate this ticket.", 409) : out(data);
+    }
+    case "session": {
+      const p = z
+        .object({
+          id: uuid,
+          change: z.enum([
+            "pause",
+            "resume",
+            "complimentary",
+            "interruption",
+            "complete",
+          ]),
+          minutes: z.number().int().min(1).max(120).optional(),
+          note: z.string().trim().max(400).optional(),
+        })
+        .safeParse(body);
+      if (!p.success) return fail("Check the session details.");
+      const v = p.data;
+      const { error } = await client.rpc("arena_live_action", {
+        p_id: v.id,
+        p_action: v.change,
+        p_actor: user.id,
+        p_minutes: v.minutes ?? null,
+        p_note: v.note ?? "",
+      });
+      return error
+        ? fail(
+            error.code === "23P01"
+              ? "That change conflicts with another reservation."
+              : "This action is unavailable for the current session.",
+            409,
+          )
+        : out({ ok: true });
+    }
     case "review upi": {
       const input = z
         .object({
@@ -347,6 +572,31 @@ export async function POST(req: NextRequest) {
       if (!b.success || (b.data.status === "rescheduled" && !b.data.start))
         return fail("Select a valid booking action.");
       const v = b.data;
+      if (v.status === "completed") {
+        const { error } = await client.rpc("arena_live_action", {
+          p_id: v.id,
+          p_action: "complete",
+          p_actor: user.id,
+          p_minutes: null,
+          p_note: "",
+        });
+        return error
+          ? fail("There is no active session to complete.", 409)
+          : out({ ok: true });
+      }
+      if (v.status === "rescheduled") {
+        const { error } = await client.rpc("arena_move_booking", {
+          p_id: v.id,
+          p_start: v.start,
+          p_actor: user.id,
+        });
+        return error
+          ? fail(
+              "The requested time is unavailable or conflicts with a reservation.",
+              409,
+            )
+          : out({ ok: true });
+      }
       const r = await client.rpc("arena_admin_booking", {
         p_id: v.id,
         p_action: v.status,
@@ -460,9 +710,13 @@ export async function POST(req: NextRequest) {
           id: z.string().regex(/^[a-z0-9-]{1,48}$/),
           platform: z.enum(["pc", "ps5"]),
           name: text(100),
-          minutes: z.number().int().min(15).max(720).multipleOf(15),
+          minutes: z.number().int().min(15).max(1440).multipleOf(15),
           price,
           discount: price.default(0),
+          promo_price: price.nullable().optional(),
+          promo_until: iso.nullable().optional(),
+          available_from: date.nullable().optional(),
+          available_until: date.nullable().optional(),
           description: z.string().max(500).nullable().default(null),
           image: image.nullable().default(null),
           featured: z
@@ -611,20 +865,23 @@ export async function POST(req: NextRequest) {
       const v = z.object({ id: uuid, start: iso, end: iso }).safeParse(body);
       if (!v.success || Date.parse(v.data.end) <= Date.parse(v.data.start))
         return fail("Select the prize reservation period.");
-      const r = await client.rpc("arena_confirm_draw", {
-        p_id: v.data.id,
+      const key = randomBytes(32).toString("hex");
+      const reference =
+        "ESC-PRIZE-" + randomBytes(4).toString("hex").toUpperCase();
+      const { error } = await client.rpc("arena_prize_booking", {
+        p_draw: v.data.id,
         p_start: v.data.start,
         p_end: v.data.end,
         p_actor: user.id,
+        p_hash: createHash("sha256").update(key).digest("hex"),
+        p_reference: reference,
       });
-      return r.error
+      return error
         ? fail(
-            r.error.code === "23P01"
-              ? "The prize period overlaps an existing reservation."
-              : "The draw could not be confirmed.",
+            "The prize requires an available 24-hour slot and overnight booking enabled.",
             409,
           )
-        : out({ ok: true });
+        : out({ ok: true, tracking: "/track#" + key, reference });
     }
     default:
       return fail("Unknown action.", 404);

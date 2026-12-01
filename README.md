@@ -8,8 +8,8 @@ Run `npm ci` and `npm run dev` in the project folder. With no Supabase settings,
 
 ## Set up a hosted Supabase database
 
-1. Use Node.js 22 or later. Run `npm ci`.
-2. Create a Supabase project. Apply both SQL files in `supabase/migrations` in filename order in the project's SQL editor or run `supabase init`, `supabase link`, and `supabase db push` from this directory with the Supabase CLI.
+1. Use a current Node.js LTS release (22.18 or later). Run `npm ci`.
+2. Create a Supabase project. Apply all pending SQL migrations in `supabase/migrations` in filename order in the project's SQL editor or run `supabase init`, `supabase link`, and `supabase db push` from this directory with the Supabase CLI.
 3. Copy `.env.example` to `.env.local`. Set the project URL, anon key, service-role key, and local site URL. Keep the service-role key server-side. The public pages render with default content when Supabase is unavailable. Hosted booking and admin routes require Supabase.
 4. In Supabase Authentication, disable public signup, set the minimum password length to at least 12, and create the operator account with a strong unique password.
 5. Grant the operator access using their Auth user UUID in the SQL editor.
@@ -50,6 +50,27 @@ For an isolated local database, run `supabase init` and `supabase start` before 
 
 Under **Book Now**, **Standard Booking** shows the selected plan, duration, time and total as you move through booking. **Custom Session** sends the selected platform, requested game, session length and add-ons to **Admin → Custom Requests** for a quote. Custom requests do not reserve a slot or charge the customer.
 
-For hosted UPI checkout, apply both migrations and configure Supabase and `ESCAPE_UPI_ID` with the UPI handle authorized to receive business payments. This enables the UPI app link and QR. Customers submit a 12-digit UPI reference, then staff must check the actual bank or merchant-app record and enter the matching reference and received amount in **Admin → Bookings → Manage**. Accepting it records the payment and confirms the booking. Unsubmitted payment holds expire after 15 minutes or at the session start, whichever comes first. If a payment was sent near expiry and cannot be submitted, staff should reconcile it with the booking reference. This checkout uses manual verification. Automated payment verification requires a merchant provider and verification credentials. Email delivery is pending.
+## Enable FamGateway on Vercel
 
-Eligible giveaway entries come from the private tracker of a completed booking with at least 30 minutes of recorded play. The giveaway must be enabled with a published entry window and approved rules in the admin dashboard.
+1. Check that FamGateway, the receiving account and its KYC status permit your commercial use. Review the provider’s eligibility and acceptable-use terms, including the restrictions on illicit lotteries. Complete the account connection in the FamGateway dashboard. FamGateway documents that it verifies credits through the linked account’s mail integration. Before enabling the integration, review the mailbox access it requests and connect it only through the provider’s dashboard. [Merchant integrations](https://famgateway.in/integrations.php) · [FamGateway terms](https://famgateway.in/terms.php)
+2. In Vercel, set the Supabase variables from `.env.example`, `FAMGATEWAY_API_KEY` to the Merchant Default API Key, `ESCAPE_UPI_ID` to your approved receiving handle, and `SITE_URL` to the deployed HTTPS origin. FamGateway signs webhooks with that same Merchant Default API Key. API and webhook traffic use its documented production host. [API keys](https://famgateway.in/api-keys.php) · [FamGateway developer documentation](https://famgateway.in/docs.txt)
+3. Register `https://YOUR-DEPLOYED-HOST/api/famgateway/webhook` in FamGateway’s webhook settings. The site also supplies the same URL when it creates orders. Keep the gateway key in Vercel. The site verifies the raw-body HMAC and checks the order again through the authenticated verification endpoint before marking a payment successful. [Webhook settings](https://famgateway.in/webhooks.php)
+4. Deploy from the GitHub branch after applying all pending migrations to the selected Supabase project. Run a staging checkout with the approved merchant before inviting customers. The automatic payment tests use mocks.
+
+FamGateway orders use the documented five-minute payment window, capped by the reserved start time. Database constraints cover simultaneous bookings and scans. A late payment is accepted only if the original slot can still be acquired. Conflicting payments appear in **Payments** for staff review. Staff can verify the gateway status again and contact the customer for reconciliation. Handle actual refunds through your provider or bank and then record them in the dashboard.
+
+Without the FamGateway key, the previously supported hosted UPI QR flow uses bank-record review if the UPI handle is configured. In local preview, the test checkout supports staff verification without a transfer.
+
+### Tickets and session operations
+
+- Use **Track Booking** to display the QR and download the invoice after a verified booking. In **Barcode Scanner**, scan from an HTTPS browser or enter the booking reference manually. A USB reader can type either the reference or the printed token into the input. Only staff can allow early activation.
+- Tickets expire 10 days after issuance by default. A booking made further in advance may need staff to reissue the expired, unredeemed ticket before the scheduled visit. Reissue leaves the booking dates unchanged and invalidates the previous token.
+- Use **Availability** to enable overnight bookings. The 24-hour experience requires two open operating dates and uses the shared display for the entire interval. December 21–27 remains the default festival window.
+- Staff can create a private payment link for an active session extension. If the session or next reservation changes while payment is in flight, the payment goes to reconciliation. Complimentary time and interruption changes are audited.
+- Lucky draw entrants must finish 30 minutes or more of recorded play. Staff can reserve the 24-hour prize and share the resulting private ticket link. The campaign remains closed until the entry window, rules and permissions are configured.
+
+### Scheduling and background alerts
+
+- An open staff dashboard checks the database every 15 seconds. Enable browser alerts and sound from **Notifications**. Session alerts persist in the database and are keyed to the session deadline, so repeated checks do not duplicate them.
+- For alerts with the dashboard closed, configure optional `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` server settings, then subscribe the staff browser in **Notifications**. Generate keys using `npx web-push generate-vapid-keys`. Keep the private key in deployment settings.
+- Configure a scheduler to call `GET /api/maintenance` every minute with `Authorization: Bearer <CRON_SECRET>`. This advances sessions and orders and sends browser push. An active dashboard handles the same session expiry work without a scheduler. Review the hosting plan’s commercial and cron limits before enabling a scheduler. Use a commercially eligible plan with minute scheduling or an authorized external scheduler. No scheduled job or paid service is configured by this repository. [Vercel Cron usage and pricing](https://vercel.com/docs/cron-jobs/usage-and-pricing)

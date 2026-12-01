@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import {
   Activity,
   ArrowRight,
+  ScanLine,
   Bell,
   Calendar,
   ChartNoAxesCombined,
@@ -19,10 +20,17 @@ import {
   Wallet,
 } from "lucide-react";
 import { Brand } from "./ui";
+import { BrowserAlerts } from "./browser-alerts";
+import { AdminOverview } from "./admin-overview";
+import { AdminPayments, type GatewayRow } from "./admin-payments";
+import { CouponManager, type Coupon } from "./coupon-manager";
+import { BarcodeScanner } from "./barcode-scanner";
+import { LiveSessions } from "./live-sessions";
 import { OfferEditor } from "./offer-editor";
 import {
   money,
   ist,
+  time,
   settings,
   offers,
   events,
@@ -46,6 +54,7 @@ type Booking = {
   payment: string;
   phone?: string;
   payment_required: boolean;
+  payment_provider?: string;
   upi_reference?: string;
   upi_state?: string;
   starts_at: string;
@@ -53,6 +62,8 @@ type Booking = {
   notes: string;
   internal_notes: string;
   session_end?: string;
+  session_start?: string;
+  session_paused_at?: string | null;
 };
 type Expense = {
   id: number;
@@ -99,6 +110,13 @@ type Site = {
 };
 type Data = {
   bookings: Booking[];
+  tickets: {
+    booking_id: string;
+    expires_at: string;
+    redeemed_at: string | null;
+  }[];
+  gateway: GatewayRow[];
+  coupons: Coupon[];
   reservations: {
     id: string;
     period: string;
@@ -110,10 +128,12 @@ type Data = {
   expenses: Expense[];
   payments: { booking_id: string; amount: number; created_at: string }[];
   inbox: Row[];
+  pushKey: string | null;
   notifications: {
     id: number;
     message: string;
     read: boolean;
+    event_key?: string | null;
     created_at: string;
   }[];
   audit: { id: number; action: string; target: string; created_at: string }[];
@@ -122,6 +142,8 @@ type Data = {
     id: string;
     entry_id: string;
     confirmed: boolean;
+    announced?: boolean;
+    booking_id?: string | null;
     created_at: string;
   }[];
   site: { value: Site };
@@ -131,10 +153,12 @@ const tabs = [
   ["Bookings", ClipboardList],
   ["Booking Calendar", Calendar],
   ["Live Sessions", Activity],
+  ["Barcode Scanner", ScanLine],
   ["Customers", Users],
   ["Gaming Packages", Gamepad2],
   ["Availability", Calendar],
   ["Offers and Banners", Image],
+  ["Promo Codes", Gift],
   ["Events", Calendar],
   ["Giveaway", Gift],
   ["Custom Requests", ClipboardList],
@@ -146,6 +170,14 @@ const tabs = [
   ["Settings", Settings],
   ["Audit Logs", ClipboardList],
 ] as const;
+const navName: Record<string, string> = {
+  Overview: "Dashboard Overview",
+  "Live Sessions": "Live Gaming Sessions",
+  "Gaming Packages": "Packages",
+  "Offers and Banners": "Offers & Promotions",
+  Giveaway: "Lucky Draw",
+  "Revenue and Analytics": "Analytics",
+};
 function csv(
   name: string,
   rows: (string | number | boolean | null | undefined)[][],
@@ -237,6 +269,7 @@ export function Dashboard({
   initial: Site | null;
 }) {
   const router = useRouter();
+  const [shareLink, setShareLink] = useState("");
   const [tab, setTab] = useState("Overview"),
     [collapsed, collapse] = useState(false),
     [data, setData] = useState<Data>(),
@@ -264,7 +297,7 @@ export function Dashboard({
     if (!signedIn) return;
     const refresh = () => load().catch((e) => setErr(e.message));
     void refresh();
-    const id = setInterval(refresh, 30000);
+    const id = setInterval(refresh, 15000);
     return () => clearInterval(id);
   }, [signedIn]);
   async function request(
@@ -428,6 +461,7 @@ export function Dashboard({
   ).overrides;
   let available = 0;
   let reserved = 0;
+  let remainingSlots = 0;
   for (
     let d = new Date(config.start + "T00:00Z");
     d.toISOString().slice(0, 10) <= config.end;
@@ -439,6 +473,23 @@ export function Dashboard({
     const midnight = Date.parse(key + "T00:00:00+05:30");
     const start = midnight + opening.open * 60000;
     const end = midnight + opening.close * 60000;
+    if (
+      !config.paused &&
+      !config.maintenance &&
+      (config.pc || config.ps5) &&
+      end > Date.now()
+    ) {
+      const first =
+        start + Math.max(0, Math.ceil((Date.now() - start) / 900000)) * 900000;
+      for (let stamp = first; stamp + 900000 <= end; stamp += 900000)
+        if (
+          !reservations.some(
+            (r) =>
+              Date.parse(r.start) < stamp + 900000 && Date.parse(r.end) > stamp,
+          )
+        )
+          remainingSlots++;
+    }
     available += (end - start) / 60000;
     reserved += reservations.reduce(
       (minutes, r) =>
@@ -456,6 +507,9 @@ export function Dashboard({
     if (Date.parse(b.ends_at) < Date.now()) return false;
     const date = dateIST(b.starts_at);
     const opening = overrides?.[date] ?? config;
+    const ending = dateIST(b.ends_at);
+    const crossed = ending !== date;
+    const closes = overrides?.[ending]?.close ?? config.close;
     const minute = (d: string) =>
       new Date(Date.parse(d) + 19800000).getUTCHours() * 60 +
       new Date(Date.parse(d) + 19800000).getUTCMinutes();
@@ -466,7 +520,12 @@ export function Dashboard({
       config.closed.includes(date) ||
       !config[b.platform as "ps5" | "pc"] ||
       minute(b.starts_at) < opening.open ||
-      end > opening.close
+      (crossed
+        ? !config.overnight ||
+          ending > config.end ||
+          config.closed.includes(ending) ||
+          (end !== 1440 && end > closes)
+        : end > opening.close)
     );
   });
   const booked = active.reduce((a, b) => a + b.minutes, 0);
@@ -513,6 +572,14 @@ export function Dashboard({
     ["Actual expenses", money(expenses)],
     ["Net profit / loss", money(gross - refunds - expenses)],
   ];
+  const clockField = (value: number) =>
+    String(Math.floor(value / 60)).padStart(2, "0") +
+    ":" +
+    String(value % 60).padStart(2, "0");
+  const minuteField = (value: FormDataEntryValue | null) =>
+    String(value)
+      .split(":")
+      .reduce((a, b) => a * 60 + Number(b), 0);
   const current = bookings.find((b) => b.id === selected?.id);
   function go(s: string) {
     setTab(s);
@@ -616,9 +683,10 @@ export function Dashboard({
               key={t}
               aria-current={tab === t ? "page" : undefined}
               onClick={() => go(t)}
+              aria-label={navName[t] || t}
             >
               <Icon size={18} />
-              <span>{t}</span>
+              <span>{navName[t] || t}</span>
             </button>
           ))}
         </nav>
@@ -653,7 +721,22 @@ export function Dashboard({
           </button>
         </div>
         <div className="admin-content">
-          <h1>{tab}</h1>
+          <h1>{navName[tab] || tab}</h1>
+          {shareLink && (
+            <div className="panel">
+              <label>
+                Private customer link
+                <input
+                  value={shareLink}
+                  readOnly
+                  onFocus={(e) => e.target.select()}
+                />
+              </label>
+              <button className="text-link" onClick={() => setShareLink("")}>
+                Dismiss
+              </button>
+            </div>
+          )}
           {err && (
             <p role="alert" className="error">
               {err}
@@ -676,11 +759,96 @@ export function Dashboard({
                 Retry Dashboard
               </button>
             ) : (
-              <p role="status">Loading dashboard…</p>
+              <div role="status" className="ops-skeleton">
+                <span>Loading dashboard…</span>
+                <i />
+                <i />
+                <i />
+              </div>
             )
           ) : (
             <>
+              <BrowserAlerts
+                notices={data.notifications}
+                pushKey={data.pushKey}
+                controls={tab === "Notifications"}
+              />
+              {tab === "Barcode Scanner" && (
+                <BarcodeScanner
+                  activate={() => {
+                    go("Live Sessions");
+                    void load();
+                  }}
+                />
+              )}
+              {tab === "Live Sessions" && (
+                <LiveSessions
+                  bookings={bookings}
+                  busy={busy}
+                  open={(id) => setSelected(bookings.find((b) => b.id === id))}
+                  action={(id, change, detail) =>
+                    void request({ action: "session", id, change, ...detail })
+                  }
+                  packages={data.packages}
+                  offer={async (id, plan) => {
+                    const value = await request({
+                      action: "offer extension",
+                      id,
+                      plan,
+                    });
+                    if (value?.tracking)
+                      setShareLink(window.location.origin + value.tracking);
+                  }}
+                />
+              )}
               {["Overview", "Revenue and Analytics"].includes(tab) && (
+                <AdminOverview
+                  bookings={bookings}
+                  payments={data.payments}
+                  audit={data.audit}
+                  freeMinutes={available - reserved}
+                  slots={remainingSlots}
+                  expiredTickets={
+                    data.tickets.filter(
+                      (t) =>
+                        !t.redeemed_at &&
+                        Date.parse(t.expires_at) <= Date.now(),
+                    ).length
+                  }
+                  navigate={go}
+                  exportRows={csv}
+                  analytics={tab === "Revenue and Analytics"}
+                />
+              )}
+              {tab === "Promo Codes" && (
+                <CouponManager
+                  coupons={data.coupons}
+                  plans={data.packages}
+                  busy={busy}
+                  save={(value) => request({ action: "coupon", value })}
+                />
+              )}
+              {tab === "Payments" && (
+                <AdminPayments
+                  rows={data.gateway}
+                  bookings={bookings}
+                  busy={busy}
+                  refresh={() => void load()}
+                  resolve={(order, note) =>
+                    void request({
+                      action: "resolve reconciliation",
+                      order,
+                      note,
+                    })
+                  }
+                  reconcile={(order) =>
+                    void request({ action: "reconcile", order })
+                  }
+                  open={(id) => setSelected(bookings.find((b) => b.id === id))}
+                  exportRows={csv}
+                />
+              )}
+              {tab === "Revenue and Analytics" && (
                 <>
                   <div className="metrics">
                     {metrics.map(([k, v]) => (
@@ -760,12 +928,9 @@ export function Dashboard({
                   </div>
                 </>
               )}
-              {[
-                "Bookings",
-                "Booking Calendar",
-                "Live Sessions",
-                "Payments",
-              ].includes(tab) && (
+              {["Bookings", "Booking Calendar", "Live Sessions"].includes(
+                tab,
+              ) && (
                 <>
                   {["Bookings", "Booking Calendar"].includes(tab) && (
                     <details className="panel">
@@ -887,6 +1052,34 @@ export function Dashboard({
                                   new Date(Date.parse(r.end) - 1).toISOString(),
                                 ) >= date),
                           );
+                          const open =
+                            date &&
+                            date >= config.start &&
+                            date <= config.end &&
+                            !config.closed.includes(date) &&
+                            !config.paused &&
+                            !config.maintenance &&
+                            (config.ps5 || config.pc);
+                          const gaps: [number, number][] = [];
+                          if (open && ["daily", "weekly"].includes(view)) {
+                            const hours = overrides?.[date] ?? config;
+                            const midnight = Date.parse(
+                              date + "T00:00:00+05:30",
+                            );
+                            const end = midnight + hours.close * 60000;
+                            let cursor = Math.max(
+                              Date.now(),
+                              midnight + hours.open * 60000,
+                            );
+                            for (const period of periods) {
+                              const from = Date.parse(period.start),
+                                until = Date.parse(period.end);
+                              if (from > cursor)
+                                gaps.push([cursor, Math.min(end, from)]);
+                              cursor = Math.max(cursor, until);
+                            }
+                            if (cursor < end) gaps.push([cursor, end]);
+                          }
                           return (
                             <section
                               className="panel calendar-day"
@@ -902,6 +1095,22 @@ export function Dashboard({
                                     }).format(new Date(date))
                                   : "All reservations"}
                               </h3>
+                              {date && ["daily", "weekly"].includes(view) && (
+                                <div className="calendar-free">
+                                  <strong>Open time</strong>
+                                  {gaps
+                                    .filter(([a, b]) => b - a >= 900000)
+                                    .map(([a, b]) => (
+                                      <span key={a}>
+                                        {time(new Date(a).toISOString())}–
+                                        {time(new Date(b).toISOString())} IST
+                                      </span>
+                                    ))}
+                                  {!gaps.some(([a, b]) => b - a >= 900000) && (
+                                    <small>No free 15-minute blocks.</small>
+                                  )}
+                                </div>
+                              )}
                               {periods.length ? (
                                 periods.map((r) => {
                                   const b = bookings.find(
@@ -928,7 +1137,10 @@ export function Dashboard({
                                           className="text-link"
                                           onClick={() => setSelected(b)}
                                         >
-                                          {b.plan_name} · {b.status}
+                                          {b.plan_name} · {b.status}{" "}
+                                          {dateIST(b.starts_at) !==
+                                            dateIST(b.ends_at) &&
+                                            " · Overnight"}
                                         </button>
                                       ) : (
                                         <button
@@ -1134,6 +1346,9 @@ export function Dashboard({
                         (s) =>
                           s !== "rescheduled" &&
                           !(
+                            s === "started" && current.payment === "received"
+                          ) &&
+                          !(
                             s === "confirmed" &&
                             current.payment_required &&
                             current.payment !== "received"
@@ -1246,6 +1461,25 @@ export function Dashboard({
                         </form>
                       </section>
                     )}
+                  {data.tickets.some(
+                    (t) =>
+                      t.booking_id === current.id &&
+                      !t.redeemed_at &&
+                      Date.parse(t.expires_at) <= Date.now(),
+                  ) && (
+                    <button
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void request({
+                          action: "reissue ticket",
+                          id: current.id,
+                        })
+                      }
+                    >
+                      Reissue Expired Ticket
+                    </button>
+                  )}
                   {current.status === "started" && current.session_end && (
                     <>
                       <SessionTimer end={current.session_end} />
@@ -1463,6 +1697,14 @@ export function Dashboard({
                             minutes: Number(f.get("minutes")),
                             price: validMoney(f.get("price")),
                             discount: validMoney(f.get("discount")),
+                            promo_price: f.get("promo_price")
+                              ? validMoney(f.get("promo_price"))
+                              : null,
+                            promo_until: f.get("promo_until")
+                              ? local(f.get("promo_until"))
+                              : null,
+                            available_from: f.get("available_from") || null,
+                            available_until: f.get("available_until") || null,
                             description: f.get("description") || null,
                             image: f.get("image") || null,
                             featured: f.get("featured") || null,
@@ -1506,7 +1748,7 @@ export function Dashboard({
                         required
                         type="number"
                         min="15"
-                        max="720"
+                        max="1440"
                         step="15"
                         defaultValue={editPlan?.minutes}
                       />
@@ -1568,6 +1810,54 @@ export function Dashboard({
                       />{" "}
                       Active
                     </label>
+                    <div className="custom-grid">
+                      <label>
+                        Promotional price (₹)
+                        <input
+                          type="number"
+                          min="0"
+                          step=".01"
+                          name="promo_price"
+                          defaultValue={
+                            editPlan?.promo_price != null
+                              ? editPlan.promo_price / 100
+                              : undefined
+                          }
+                        />
+                      </label>
+                      <label>
+                        Promotion ends (IST)
+                        <input
+                          type="datetime-local"
+                          name="promo_until"
+                          defaultValue={
+                            editPlan?.promo_until
+                              ? new Date(
+                                  Date.parse(editPlan.promo_until) + 19800000,
+                                )
+                                  .toISOString()
+                                  .slice(0, 16)
+                              : undefined
+                          }
+                        />
+                      </label>
+                      <label>
+                        Available from
+                        <input
+                          type="date"
+                          name="available_from"
+                          defaultValue={editPlan?.available_from || undefined}
+                        />
+                      </label>
+                      <label>
+                        Available until
+                        <input
+                          type="date"
+                          name="available_until"
+                          defaultValue={editPlan?.available_until || undefined}
+                        />
+                      </label>
+                    </div>
                     <button className="button" disabled={busy}>
                       Save Package
                     </button>
@@ -1852,6 +2142,147 @@ export function Dashboard({
                   )}
                 </>
               )}
+              {tab === "Availability" && (
+                <form
+                  className="panel"
+                  onSubmit={form(async (f) => {
+                    await request({
+                      action: "site",
+                      value: {
+                        ...site,
+                        settings: {
+                          ...settings,
+                          ...site.settings,
+                          start: f.get("startDate"),
+                          end: f.get("endDate"),
+                          open: minuteField(f.get("openTime")),
+                          close: minuteField(f.get("closeTime")) || 1440,
+                          overnight: f.get("overnight") === "on",
+                          ps5: f.get("ps5") === "on",
+                          pc: f.get("pc") === "on",
+                          buffer: Number(f.get("buffer")),
+                          paymentHoldMinutes: Number(
+                            f.get("paymentHoldMinutes"),
+                          ),
+                          ticketValidityDays: Number(
+                            f.get("ticketValidityDays"),
+                          ),
+                        },
+                      },
+                    });
+                  })}
+                >
+                  <h2>Operating schedule</h2>
+                  <p>
+                    Both devices use one shared display. Overnight approval
+                    allows eligible bookings to carry into the next open day.
+                  </p>
+                  <div className="custom-grid">
+                    <label>
+                      First operating date
+                      <input
+                        name="startDate"
+                        type="date"
+                        defaultValue={config.start}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Last operating date
+                      <input
+                        name="endDate"
+                        type="date"
+                        defaultValue={config.end}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Opens (IST)
+                      <input
+                        name="openTime"
+                        type="time"
+                        defaultValue={clockField(config.open)}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Closes (IST)
+                      <input
+                        name="closeTime"
+                        type="time"
+                        defaultValue={clockField(config.close % 1440)}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Booking buffer (minutes)
+                      <input
+                        name="buffer"
+                        type="number"
+                        min="0"
+                        max="120"
+                        defaultValue={config.buffer}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Manual / test payment hold (minutes)
+                      <input
+                        name="paymentHoldMinutes"
+                        type="number"
+                        min="1"
+                        max="60"
+                        defaultValue={config.paymentHoldMinutes ?? 15}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Ticket validity (days)
+                      <input
+                        name="ticketValidityDays"
+                        type="number"
+                        min="1"
+                        max="10"
+                        defaultValue={config.ticketValidityDays ?? 10}
+                        required
+                      />
+                    </label>
+                    <div>
+                      <label className="check">
+                        <input
+                          name="overnight"
+                          type="checkbox"
+                          defaultChecked={config.overnight}
+                        />{" "}
+                        Enable overnight availability
+                      </label>
+                      <label className="check">
+                        <input
+                          name="ps5"
+                          type="checkbox"
+                          defaultChecked={config.ps5}
+                        />{" "}
+                        PS5 available
+                      </label>
+                      <label className="check">
+                        <input
+                          name="pc"
+                          type="checkbox"
+                          defaultChecked={config.pc}
+                        />{" "}
+                        PC available
+                      </label>
+                    </div>
+                  </div>
+                  <p>
+                    FamGateway uses the five-minute expiry returned by each
+                    order.
+                  </p>
+                  <button className="button" disabled={busy}>
+                    Save Operating Schedule
+                  </button>
+                </form>
+              )}
               {tab === "Availability" && availabilityConflicts.length > 0 && (
                 <div className="panel">
                   <h3>Bookings outside current availability</h3>
@@ -2031,6 +2462,57 @@ export function Dashboard({
                         {ist(d.created_at)} ·{" "}
                         {d.confirmed ? "Confirmed" : "Pending confirmation"}
                       </p>
+                      {d.booking_id && (
+                        <p>
+                          Prize ticket{" "}
+                          {data.tickets.find(
+                            (t) => t.booking_id === d.booking_id,
+                          )?.redeemed_at
+                            ? "redeemed"
+                            : "unredeemed"}
+                          {" · "}
+                          <button
+                            className="text-link"
+                            onClick={() =>
+                              setSelected(
+                                bookings.find((b) => b.id === d.booking_id),
+                              )
+                            }
+                          >
+                            View Prize Booking
+                          </button>
+                        </p>
+                      )}
+                      {d.confirmed && !d.announced && (
+                        <form
+                          onSubmit={form(async (f) => {
+                            if (
+                              confirm(
+                                "Publish this announcement to the public giveaway page?",
+                              )
+                            )
+                              await request({
+                                action: "publish winner",
+                                id: d.id,
+                                message: f.get("message"),
+                              });
+                          })}
+                        >
+                          <label>
+                            Public winner announcement
+                            <textarea
+                              name="message"
+                              required
+                              maxLength={300}
+                              placeholder="Use a display name the winner agreed to share."
+                            />
+                          </label>
+                          <button className="button secondary" disabled={busy}>
+                            Publish Winner
+                          </button>
+                        </form>
+                      )}
+                      {d.announced && <p>Winner announcement published.</p>}
                       {!d.confirmed && (
                         <form
                           onSubmit={form(async (f) => {
@@ -2038,13 +2520,18 @@ export function Dashboard({
                               confirm(
                                 "Confirm the winner and reserve this time?",
                               )
-                            )
-                              await request({
+                            ) {
+                              const value = await request({
                                 action: "confirm draw",
                                 id: d.id,
                                 start: local(f.get("start")),
                                 end: local(f.get("end")),
                               });
+                              if (value?.tracking)
+                                setShareLink(
+                                  window.location.origin + value.tracking,
+                                );
+                            }
                           })}
                         >
                           <label>

@@ -6,18 +6,37 @@ export type Plan = {
   price: number;
   active: boolean;
   discount?: number;
+  promo_price?: number | null;
+  promo_until?: string | null;
+  available_from?: string | null;
+  available_until?: string | null;
   description?: string | null;
   image?: string | null;
   featured?: "recommended" | "best value" | null;
 };
-export const planTotal = (plan: Plan) => plan.price - (plan.discount ?? 0);
+export function planTotal(plan: Plan) {
+  const regular = plan.price - (plan.discount ?? 0);
+  return plan.promo_price != null &&
+    plan.promo_until &&
+    Date.parse(plan.promo_until) > Date.now()
+    ? Math.min(regular, plan.promo_price)
+    : regular;
+}
+export const longOffer = {
+  title: "24-HOUR PS5 + GTA VI EXPERIENCE",
+  text: "₹1,999 · One full day on PS5. Overnight dates require arena approval. View booking policies before checkout.",
+  button: "Book 24-Hour Experience",
+  href: "/book?plan=ps5-24h",
+  image: "/ps5-24h.webp",
+  active: true,
+};
 export const plans: Plan[] = [
   {
     id: "quick",
     platform: "ps5",
     name: "Quick Play",
     minutes: 15,
-    price: 5000,
+    price: 4900,
     active: true,
   },
   {
@@ -25,7 +44,7 @@ export const plans: Plan[] = [
     platform: "ps5",
     name: "Mini Session",
     minutes: 30,
-    price: 9000,
+    price: 8900,
     active: true,
   },
   {
@@ -54,6 +73,29 @@ export const plans: Plan[] = [
     featured: "best value",
     active: true,
   },
+  ...[
+    ["ps5-2h", "Two-hour Escape", 120, 32000],
+    ["ps5-4h", "Four-hour Run", 240, 62000],
+    ["ps5-6h", "Six-hour Marathon", 360, 89900],
+    ["ps5-8h", "Eight-hour Marathon", 480, 114900],
+    ["ps5-10h", "Ten-hour Marathon", 600, 139900],
+    ["ps5-12h", "Twelve-hour Marathon", 720, 159900],
+    ["ps5-24h", "24-Hour PS5 + GTA VI Experience", 1440, 199900],
+  ].map(([id, name, minutes, price]) => ({
+    id: String(id),
+    name: String(name),
+    minutes: Number(minutes),
+    price: Number(price),
+    platform: "ps5",
+    active: true,
+    ...(id === "ps5-24h"
+      ? {
+          image: longOffer.image,
+          description: longOffer.text,
+          featured: "best value" as const,
+        }
+      : {}),
+  })),
   {
     id: "minecraft",
     platform: "pc",
@@ -71,6 +113,9 @@ export const settings = {
   paused: false,
   maintenance: false,
   heroImage: "/hero.webp",
+  overnight: false,
+  paymentHoldMinutes: 15,
+  ticketValidityDays: 10,
   maxAdvance: null as number | null,
   pc: true,
   ps5: true,
@@ -82,8 +127,9 @@ export const settings = {
   announcement: "Christmas Gaming Festival · 21–27 December 2026",
 };
 export const offers = [
+  longOffer,
   {
-    title: "Enter Vice City for just ₹50",
+    title: "Enter Vice City from ₹49",
     text: "15 minutes of GTA VI on PlayStation 5.",
     button: "Book Quick Play",
     href: "/book?plan=quick",
@@ -180,8 +226,8 @@ export const faq = [
     "Choose a platform, package, date and time, then submit your request for approval.",
   ],
   [
-    "Can I play GTA VI for ₹50?",
-    "Yes. Quick Play is a 15-minute PS5 session at ₹50, subject to game eligibility and availability.",
+    "What does a Quick Play session cost?",
+    "Quick Play is a 15-minute PS5 session. Check the Pricing page for its current price and eligibility.",
   ],
   [
     "Can two people play together?",

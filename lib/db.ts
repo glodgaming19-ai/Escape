@@ -1,5 +1,13 @@
 import { createClient } from "@supabase/supabase-js";
-import { plans, settings, offers, events, faq, type Plan } from "./content";
+import {
+  plans,
+  settings,
+  offers,
+  events,
+  faq,
+  longOffer,
+  type Plan,
+} from "./content";
 import { localFetch } from "./local-data";
 const hosted = () =>
   Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
@@ -36,6 +44,13 @@ export async function content() {
     ...defaults,
     ...value,
     settings: { ...settings, ...value.settings },
+    offers:
+      value.offers &&
+      !value.offers.some(
+        (offer: typeof longOffer) => offer.href === longOffer.href,
+      )
+        ? [longOffer, ...value.offers]
+        : (value.offers ?? offers),
     plans: p.data as Plan[],
     online: true,
   } as typeof defaults & { online: boolean };

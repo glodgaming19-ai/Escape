@@ -153,6 +153,8 @@ export default async function Section({ params, searchParams }: Props) {
               "Book in advance. A submitted request remains pending until the arena confirms it. Only one session can use the shared display at a time.",
             terms:
               "Observe applicable game age ratings. Younger customers need guardian involvement where appropriate. Arrive at the agreed time, treat equipment with care and ask the arena to approve extensions.",
+            refund:
+              "Contact Escape with your booking reference to ask about a refund. Staff reviews the transfer and reservation before recording any refund.",
             cancellation:
               "Use the tracking page to request cancellation or rescheduling. Approval depends on availability and the circumstances of the booking. Contact the arena about late arrivals, no-shows and refunds.",
             privacy:

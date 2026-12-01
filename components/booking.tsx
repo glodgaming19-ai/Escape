@@ -33,6 +33,7 @@ type Receipt = {
   upi_state: string | null;
   session_start: string | null;
   session_end: string | null;
+  session_paused_at?: string | null;
 };
 export async function send(payload: Record<string, unknown>) {
   const res = await fetch("/api/arena", {
@@ -121,6 +122,60 @@ export function Booking({
     website: "",
   });
   const selected = plans.find((p) => p.id === plan);
+  const [code, setCode] = useState("");
+  const [coupon, setCoupon] = useState<{
+    code: string;
+    discount: number;
+    total: number;
+    plan: string;
+  } | null>(null);
+  const currentCoupon = coupon?.plan === plan ? coupon : null;
+  async function applyCoupon() {
+    setError("");
+    const query = new URLSearchParams({ action: "coupon", plan, code });
+    try {
+      const response = await fetch("/api/arena?" + query, {
+        cache: "no-store",
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error);
+      setCoupon({ ...result, plan });
+    } catch (e) {
+      setCoupon(null);
+      setError((e as Error).message);
+    }
+  }
+  const [customTime, setCustomTime] = useState("");
+  const customStart =
+    customTime && date ? new Date(date + "T" + customTime + ":00+05:30") : null;
+  const customEnd =
+    selected && customStart && Number.isFinite(customStart.getTime())
+      ? new Date(customStart.getTime() + selected.minutes * 60000)
+      : null;
+  async function useCustomTime() {
+    if (!customStart || !customEnd) return;
+    setLoading(true);
+    setError("");
+    try {
+      const query = new URLSearchParams({
+        action: "time",
+        plan,
+        start: customStart.toISOString(),
+      });
+      const r = await fetch("/api/arena?" + query, { cache: "no-store" });
+      const next = await r.json();
+      if (!r.ok || next?.state !== "available")
+        throw Error(
+          next?.error || "This start time is unavailable. Try another time.",
+        );
+      setSlot(next);
+      go(4);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
   const firstDay = today();
   const maxDay =
     config.maxAdvance === null
@@ -208,7 +263,8 @@ export function Booking({
       setReceipt(
         await send({
           action: "book",
-          expected: planTotal(selected),
+          expected: currentCoupon?.total ?? planTotal(selected),
+          coupon: currentCoupon?.code,
           plan,
           start: slot.starts_at,
           ...customer,
@@ -225,6 +281,12 @@ export function Booking({
   if (receipt)
     return (
       <div className="panel booking-panel">
+        <progress
+          className="booking-progress"
+          aria-label="Checkout progress"
+          max={8}
+          value={receipt.booking.payment === "received" ? 8 : 7}
+        />
         <CheckCircle2 className="accent" size={36} />
         <h2>
           {receipt.checkout
@@ -242,6 +304,13 @@ export function Booking({
             details={receipt.checkout}
             total={receipt.booking.total}
             expires={receipt.booking.checkout_expires_at}
+            check={async () =>
+              (await send({ action: "gateway status", key: receipt.key })).state
+            }
+            complete={(state) => {
+              if (state === "verified")
+                window.location.assign("/track#" + receipt.key);
+            }}
             submit={async (reference) => {
               await send({ action: "payment", key: receipt.key, reference });
               setReceipt({
@@ -300,6 +369,12 @@ export function Booking({
   const steps = ["Platform", "Package", "Date", "Time", "Details", "Review"];
   return (
     <div className="panel booking-panel">
+      <progress
+        className="booking-progress"
+        aria-label="Booking progress"
+        max={8}
+        value={step + 1}
+      />
       <ol className="steps">
         {steps.map((s, i) => (
           <li key={s} aria-current={i === step ? "step" : undefined}>
@@ -318,7 +393,7 @@ export function Booking({
             </strong>
             {slot && (
               <small>
-                {ist(slot.starts_at)} – {time(slot.ends_at)} IST
+                {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
               </small>
             )}
           </div>
@@ -467,6 +542,36 @@ export function Booking({
               </button>
             ))}
           </div>
+          <form
+            className="panel preferred-time"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void useCustomTime();
+            }}
+          >
+            <h3>Choose a custom start time</h3>
+            <label>
+              Start time (IST)
+              <input
+                type="time"
+                required
+                value={customTime}
+                onChange={(e) => setCustomTime(e.target.value)}
+              />
+            </label>
+            {customEnd && (
+              <p>
+                Estimated end{" "}
+                <strong>{ist(customEnd.toISOString())} IST</strong>
+              </p>
+            )}
+            <button
+              className="button secondary"
+              disabled={loading || !customEnd}
+            >
+              Check and Select Time
+            </button>
+          </form>
         </>
       )}
       {step === 4 && (
@@ -582,6 +687,35 @@ export function Booking({
       {step === 5 && selected && slot && (
         <>
           <h2>Review your booking</h2>
+          <form
+            className="coupon-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void applyCoupon();
+            }}
+          >
+            <label>
+              Promo code
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                maxLength={24}
+              />
+            </label>
+            <button className="button secondary">Apply Promo</button>
+            {currentCoupon && (
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setCoupon(null);
+                  setCode("");
+                }}
+              >
+                Remove {currentCoupon.code}
+              </button>
+            )}
+          </form>
           <dl className="summary">
             <dt>Platform</dt>
             <dd>{platform === "ps5" ? "PlayStation 5" : "PC"}</dd>
@@ -591,26 +725,32 @@ export function Booking({
             </dd>
             <dt>When</dt>
             <dd>
-              {ist(slot.starts_at)} – {time(slot.ends_at)} IST
+              {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
             </dd>
             <dt>Base price</dt>
             <dd>{money(selected.price)}</dd>
             <dt>Discount</dt>
-            <dd>{money(selected.discount ?? 0)}</dd>
+            <dd>
+              {money(
+                selected.price - (currentCoupon?.total ?? planTotal(selected)),
+              )}
+            </dd>
             <dt>Additional charges</dt>
             <dd>₹0</dd>
             <dt>Total</dt>
-            <dd>{money(planTotal(selected))}</dd>
+            <dd>{money(currentCoupon?.total ?? planTotal(selected))}</dd>
           </dl>
           <p>
-            {checkoutEnabled && planTotal(selected) > 0
+            {checkoutEnabled &&
+            (currentCoupon?.total ?? planTotal(selected)) > 0
               ? "Continue to checkout to hold this slot and review the payment instructions."
               : "Your request will be unpaid and pending confirmation."}
           </p>
           <button className="button" disabled={loading} onClick={submit}>
             {loading
               ? "Reserving…"
-              : checkoutEnabled && planTotal(selected) > 0
+              : checkoutEnabled &&
+                  (currentCoupon?.total ?? planTotal(selected)) > 0
                 ? "Continue to Checkout"
                 : "Submit Booking Request"}
           </button>
@@ -638,20 +778,55 @@ export function Tracking() {
     [result, setResult] = useState<{
       booking: Receipt;
       checkout: CheckoutDetails | null;
+      ticket?: {
+        invoice: string;
+        expires: string;
+        state: string;
+        qr: string | null;
+      } | null;
+      gatewayState?: string | null;
       history: { status: string; created_at: string }[];
       requests: { kind: string; status: string; created_at: string }[];
     }>(),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false);
+  const [activeKey, setActiveKey] = useState("");
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (result?.booking.status !== "started") return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [result?.booking.status]);
+  async function downloadInvoice() {
+    setError("");
+    try {
+      const response = await fetch("/api/arena", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "invoice", key: activeKey }),
+      });
+      if (!response.ok) throw Error("Could not download the invoice.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (result?.ticket?.invoice || "escape-invoice") + ".pdf";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (error) {
+      setError((error as Error).message);
+    }
+  }
   async function lookup(k: string) {
     setBusy(true);
     setError("");
     setResult(undefined);
     try {
-      setResult(
-        await send({ action: "track", key: k.trim().split("#").at(-1) }),
-      );
+      const ref = k.trim().split("#").at(-1) ?? "";
+      setResult(await send({ action: "track", key: ref }));
+      setActiveKey(ref);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -694,11 +869,91 @@ export function Tracking() {
       {result && (
         <>
           <Summary b={result.booking} />
+          {result.gatewayState === "review" && (
+            <p role="status">
+              This payment needs staff review. Contact Escape with your booking
+              reference before paying again.
+            </p>
+          )}
+          {result.ticket && (
+            <article className="checkout-card digital-ticket">
+              <div>
+                <span className="eyebrow">ESCAPE GAMING ARENA</span>
+                <h3>Digital Gaming Ticket</h3>
+                <p>Invoice {result.ticket.invoice}</p>
+                <p>
+                  Valid until {ist(result.ticket.expires)} IST ·{" "}
+                  {result.ticket.state}
+                </p>
+                {result.ticket.state === "available" && (
+                  <p>
+                    Show this private ticket at check-in. Staff can redeem it
+                    once during your scheduled window.
+                  </p>
+                )}
+                <button
+                  className="button"
+                  onClick={() => void downloadInvoice()}
+                >
+                  Download PDF Invoice
+                </button>
+                {result.ticket.qr && (
+                  <a
+                    className="button secondary"
+                    download={result.booking.reference + "-ticket.png"}
+                    href={result.ticket.qr}
+                  >
+                    Save Ticket QR
+                  </a>
+                )}
+              </div>
+              {result.ticket.qr && (
+                <img
+                  src={result.ticket.qr}
+                  width={160}
+                  height={160}
+                  alt="Private gaming ticket QR code"
+                />
+              )}
+            </article>
+          )}
+          {result.booking.status === "started" &&
+            result.booking.session_end &&
+            now > 0 && (
+              <p className="payment-state">
+                {result.booking.session_paused_at
+                  ? "Session paused · "
+                  : "Session active · "}
+                {Math.max(
+                  0,
+                  Math.ceil(
+                    (Date.parse(result.booking.session_end) -
+                      (result.booking.session_paused_at
+                        ? Date.parse(result.booking.session_paused_at)
+                        : now)) /
+                      60000,
+                  ),
+                )}{" "}
+                min remaining
+              </p>
+            )}
+
           {result.checkout && (
             <CheckoutCard
               details={result.checkout}
               total={result.booking.total}
               expires={result.booking.checkout_expires_at}
+              check={async () =>
+                (await send({ action: "gateway status", key: activeKey })).state
+              }
+              complete={(state) => {
+                if (
+                  state === "verified" ||
+                  state === "review" ||
+                  state === "expired"
+                )
+                  void lookup(activeKey);
+              }}
               submit={async (reference) => {
                 await send({
                   action: "payment",
