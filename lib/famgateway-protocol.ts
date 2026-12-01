@@ -52,7 +52,6 @@ const testPaymentEvent = z
   .refine((event) => {
     const amount = rupeesToPaise(event.amount);
     return (
-      event.transaction_id === "TEST_TXN_" + event.order_id.slice(5) &&
       amount !== null &&
       amount > 0 &&
       amount === rupeesToPaise(event.payable_amount)

@@ -6,11 +6,11 @@ import { readSignedGatewayEvent } from "../lib/famgateway-protocol.ts";
 const key = "webhook-test-key";
 const synthetic = {
   event: "payment.success",
-  order_id: "TEST-6B0F047F92BDA",
-  amount: 100,
+  order_id: "TEST-6B0F059F16C31",
+  amount: "100.00",
   payable_amount: "100.00",
   status: "success",
-  transaction_id: "TEST_TXN_6B0F047F92BDA",
+  transaction_id: "TEST_TXN_6B0F059F16C42",
   utr: "420987654321",
   sender_name: "FamGateway Tester",
   is_test: true,
@@ -19,7 +19,7 @@ const body = (value) => Buffer.from(JSON.stringify(value));
 const sign = (value) => createHmac("sha256", key).update(value).digest("hex");
 const read = (value) => readSignedGatewayEvent(value, sign(value), key);
 
-test("valid signed dashboard test events produce a separate result without reconciliation data", () => {
+test("signed dashboard test events accept independent order and transaction IDs", () => {
   assert.deepEqual(read(body(synthetic)), { kind: "test" });
 });
 
@@ -43,7 +43,8 @@ test("signed malformed test events cannot fall through to real payment verificat
     { is_test: false },
     { is_test: "true" },
     { order_id: "fg_DYCBZH5D" },
-    { transaction_id: "TEST_TXN_ABCD000F92BDA" },
+    { order_id: "TEST-6B0F059F16C3Z" },
+    { transaction_id: "TEST_TXN_6B0F059F16C4Z" },
     { utr: "1234" },
     { sender_name: "" },
     { payable_amount: 99 },
