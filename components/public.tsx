@@ -224,7 +224,7 @@ export function PriceSection({ data }: { data: Arena }) {
                             fill: true,
                             unoptimized: art.startsWith("https:"),
                             sizes: flagship
-                              ? "(max-width: 760px) 92vw, (max-width: 1240px) 50vw, 620px"
+                              ? "auto, (max-width: 420px) 92vw, (max-width: 700px) 50vw, (max-width: 920px) 45vw, (max-width: 1220px) 35vw, 335px"
                               : "(max-width: 540px) 92vw, (max-width: 940px) 46vw, 400px",
                           }).props}
                         />
