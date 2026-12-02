@@ -1,3 +1,4 @@
+import { availabilityMessage } from "../../../lib/availability";
 import { createHash, randomBytes } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -36,7 +37,7 @@ const email = z
   .transform((v) => v.toLowerCase());
 const detail = z.string().trim().min(5).max(2000);
 const safeFields =
-  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference";
+  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference,booking_mode,rental_collected_at,rental_returned_at";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
@@ -103,52 +104,77 @@ export async function GET(req: NextRequest) {
     const client = db();
     await client.rpc("arena_expire_checkout");
     await client.rpc("arena_expire_extensions");
-    const { data, error } = await client.rpc("arena_slot_at", {
+    const { data, error } = await client.rpc("arena_availability_at", {
+      p_plan: input.data.plan,
       p_start: input.data.start,
-      p_plan: input.data.plan,
     });
-    return error ? fail("Could not check this time.", 503) : out(data);
-  }
-  if (q.get("action") === "slots") {
-    const input = z
-      .object({ date: day, plan: z.string().max(48).min(1) })
-      .safeParse({ date: q.get("date"), plan: q.get("plan") });
-    if (!input.success) return fail("Select a valid date and plan.");
-    if (!(await limit(req, "slots", 180)))
-      return fail("Please try again in a few minutes.", 429);
-    await db().rpc("arena_expire_checkout");
-    await db().rpc("arena_expire_extensions");
-    const { data, error } = await db().rpc("arena_slots", {
-      p_day: input.data.date,
-      p_plan: input.data.plan,
+    if (error) return fail("Could not check this time.", 503);
+    const { period: _period, ...slot } = data;
+    return out({
+      ...slot,
+      error: slot.reason ? availabilityMessage(slot.reason, slot) : undefined,
     });
-    return error ? fail("Could not load available times.", 503) : out(data);
   }
-  if (q.get("action") === "days") {
+  if (q.get("action") === "slots" || q.get("action") === "days") {
+    const calendar = q.get("action") === "days";
+    const requested = q.get(calendar ? "first" : "date");
     const input = z
-      .object({ first: day, last: day, plan: z.string().min(1).max(48) })
+      .object({
+        first: day,
+        last: day,
+        preferred: day.optional(),
+        plan: z.string().min(1).max(48),
+      })
       .refine(
         (v) =>
           v.last >= v.first &&
           Date.parse(v.last) - Date.parse(v.first) < 90 * 86400000,
       )
       .safeParse({
-        first: q.get("first"),
-        last: q.get("last"),
+        first: requested,
+        preferred: calendar ? (q.get("preferred") ?? undefined) : undefined,
+        last: calendar ? q.get("last") : requested,
         plan: q.get("plan"),
       });
-    if (!input.success) return fail("Select a valid calendar range.");
-    if (!(await limit(req, "days", 60)))
+    if (!input.success)
+      return fail("Choose a valid calendar range and package.");
+    if (!(await limit(req, calendar ? "days" : "slots", calendar ? 60 : 180)))
       return fail("Please try again in a few minutes.", 429);
-    const { first, last, plan } = input.data;
-    await db().rpc("arena_expire_checkout");
-    await db().rpc("arena_expire_extensions");
-    const { data, error } = await db().rpc("arena_days", {
-      p_first: first,
-      p_last: last,
+    const client = db();
+    await client.rpc("arena_expire_checkout");
+    await client.rpc("arena_expire_extensions");
+    const { first, last, plan, preferred } = input.data;
+    if (calendar) {
+      const [days, next] = await Promise.all([
+        client.rpc("arena_availability_calendar", {
+          p_first: first,
+          p_last: last,
+          p_plan: plan,
+        }),
+        client.rpc("arena_availability_next", {
+          p_from:
+            preferred && preferred >= first && preferred <= last
+              ? preferred
+              : first,
+          p_plan: plan,
+        }),
+      ]);
+      return days.error || next.error
+        ? fail("Could not load available dates.", 503)
+        : out({ days: days.data, next: next.data });
+    }
+    const result = await client.rpc("arena_availability_day", {
+      p_day: first,
       p_plan: plan,
     });
-    return error ? fail("Could not load available dates.", 503) : out(data);
+    if (result.error) return fail("Could not load available times.", 503);
+    const next = result.data.reason
+      ? await client.rpc("arena_availability_next", {
+          p_from: first,
+          p_plan: plan,
+        })
+      : null;
+    return out({ ...result.data, next: next?.data ?? null });
   }
   return fail("Unknown action.", 404);
 }
@@ -219,6 +245,8 @@ export async function POST(req: NextRequest) {
       );
     const v = input.data;
     const mode = checkoutMode();
+    if (Date.parse(v.start) <= Date.now())
+      return fail(availabilityMessage("past"), 409);
     if (v.expected > 0 && mode === "none")
       return fail(
         "Online checkout is unavailable. No booking was made. Try again later or contact Escape.",
@@ -230,7 +258,7 @@ export async function POST(req: NextRequest) {
       Date.parse(v.start) <= Date.now() + 5 * 60000
     )
       return fail(
-        "This session starts too soon for online payment. Choose a slot more than five minutes away.",
+        "This time is too soon for online payment. Choose a slot more than five minutes away.",
         409,
       );
     const localDay = new Intl.DateTimeFormat("sv-SE", {
@@ -270,10 +298,7 @@ export async function POST(req: NextRequest) {
       );
     if (error)
       return error.code === "23P01"
-        ? fail(
-            "This slot has just been reserved or is no longer available. Please choose another time.",
-            409,
-          )
+        ? fail(availabilityMessage(error.details), 409)
         : fail(
             "Booking could not be submitted. Please check availability and try again.",
             400,

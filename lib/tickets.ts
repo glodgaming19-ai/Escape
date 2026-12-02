@@ -18,6 +18,7 @@ type InvoiceBooking = {
   name: string;
   plan_name: string;
   platform: string;
+  booking_mode?: "session" | "rental";
   starts_at: string;
   ends_at: string;
   minutes: number;
@@ -127,9 +128,15 @@ export async function invoicePdf(
     320,
     564,
   );
-  field("SESSION START (IST)", ist(booking.starts_at), 43, 508);
+  const rental = booking.booking_mode === "rental";
   field(
-    "SESSION END (IST)",
+    rental ? "PICKUP DATE AND TIME (IST)" : "SESSION START (IST)",
+    ist(booking.starts_at),
+    43,
+    508,
+  );
+  field(
+    rental ? "EXPECTED RETURN (IST)" : "SESSION END (IST)",
     ist(booking.ends_at) + "  /  " + duration(booking.minutes),
     320,
     508,
@@ -200,8 +207,23 @@ export async function invoicePdf(
     );
 
   box(43, 139, 509, 173, ink);
-  text("ADMISSION TICKET", 59, 286, 13, cyan, bold);
-  text("Present this barcode at the front desk.", 59, 264, 11, white);
+  text(
+    rental ? "TAKE-HOME PS5 PICKUP TICKET" : "ADMISSION TICKET",
+    59,
+    286,
+    13,
+    cyan,
+    bold,
+  );
+  text(
+    rental
+      ? "Present this ticket when collecting the console."
+      : "Present this barcode at the front desk.",
+    59,
+    264,
+    11,
+    white,
+  );
   box(58, 166, 479, 80, white);
   const scale = Math.min(465 / barcode.width, 70 / barcode.height);
   page.drawImage(barcode, {
@@ -220,7 +242,9 @@ export async function invoicePdf(
     bold,
   );
   text(
-    "The scheduled booking window applies. Keep the barcode private.",
+    rental
+      ? "Return the console by the expected return time. Keep this ticket private."
+      : "The scheduled booking window applies. Keep the barcode private.",
     43,
     85,
     10,

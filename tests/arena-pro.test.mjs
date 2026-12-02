@@ -71,6 +71,9 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         .price,
       5000,
     );
+    await q(
+      "update gaming_packages set booking_mode='session' where id='ps5-24h'",
+    );
     const clock = (time, date = day) => date + "T" + time + ":00+05:30";
     const slot = async (plan, time, date) =>
       (

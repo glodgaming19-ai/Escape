@@ -1,3 +1,4 @@
+import { availabilityMessage } from "../../../lib/availability";
 import { phone } from "../../../lib/customer-details";
 import { recordOperation } from "../../../lib/operation-diagnostics";
 import { revalidateTag } from "next/cache";
@@ -52,6 +53,23 @@ const toggles = z
     close: minute,
     paused: z.boolean(),
     overnight: z.boolean().optional(),
+    rental: z
+      .object({
+        start: date,
+        end: date,
+        pickupOpen: minute,
+        pickupClose: minute,
+        returnOpen: minute,
+        returnClose: minute,
+      })
+      .refine(
+        (s) =>
+          s.start <= s.end &&
+          s.pickupOpen < s.pickupClose &&
+          s.returnOpen < s.returnClose,
+      )
+      .nullable()
+      .optional(),
     paymentHoldMinutes: z.number().int().min(1).max(60).optional(),
     ticketValidityDays: z.number().int().min(1).max(10).optional(),
     maintenance: z.boolean().optional(),
@@ -168,7 +186,7 @@ const siteSchema = z.object({
     .optional(),
 });
 const bookingFields =
-  "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at";
+  "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at,booking_mode,rental_collected_at,rental_returned_at";
 const gatewayFields =
   "order_id,booking_id,amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose";
 
@@ -213,43 +231,64 @@ export async function GET(req: NextRequest) {
     const input = z
       .object({
         plan: text(48),
-        day: date,
+        day: date.optional(),
         time: z
           .string()
           .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
           .optional(),
         minutes: z.coerce.number().int().min(1).max(1440).optional(),
+        override: z.literal("true").optional(),
       })
       .safeParse({
         plan: q.get("plan"),
-        day: q.get("day"),
+        day: q.get("day") ?? undefined,
         time: q.get("time") ?? undefined,
         minutes: q.get("minutes") ?? undefined,
+        override: q.get("override") ?? undefined,
       });
     if (!input.success)
       return fail("Choose a valid package, time and duration.");
-    const { plan, day, time, minutes } = input.data;
+    const { plan, day, time, minutes, override } = input.data;
     const cleanup = await client.rpc("arena_expire_checkout");
     if (cleanup.error) return fail("Could not refresh live reservations.", 503);
+    await client.rpc("arena_expire_extensions");
     const args = { p_plan: plan, p_minutes: minutes ?? null };
+    const nextFrom = (from: string) =>
+      client.rpc("arena_availability_next", { ...args, p_from: from });
+    const today = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Kolkata",
+    }).format(new Date());
+    if (!day) {
+      const next = await nextFrom(today);
+      return next.error
+        ? fail("Could not read availability.", 503)
+        : out({ next: next.data });
+    }
     const result = time
-      ? await client.rpc("arena_front_desk_quote", {
+      ? await client.rpc("arena_availability_at", {
           ...args,
           p_start: day + "T" + time + ":00+05:30",
+          p_override: override === "true",
         })
-      : await client.rpc("arena_front_desk_slots", { ...args, p_day: day });
+      : await client.rpc("arena_availability_day", { ...args, p_day: day });
     if (result.error)
-      return fail(
-        "Could not read availability. Apply Migration 14 if it is pending.",
-        503,
-      );
-    return out({
-      slots: time
-        ? result.data?.state === "available"
-          ? [result.data]
-          : []
-        : result.data,
-    });
+      return fail("Could not read availability. Check Migration 15.", 503);
+    const suggestion = result.data.reason ? await nextFrom(day) : null;
+    const next =
+      result.data.reason === "outside_period" &&
+      !suggestion?.data &&
+      day > today
+        ? await nextFrom(today)
+        : suggestion;
+    if (time) {
+      const { period: _period, ...slot } = result.data;
+      return out({
+        ...slot,
+        next: next?.data ?? null,
+        slots: slot.state === "available" ? [slot] : [],
+      });
+    }
+    return out({ ...result.data, next: next?.data ?? null });
   }
   const requestedBooking = req.nextUrl.searchParams.get("booking");
   if (requestedBooking) {
@@ -1232,6 +1271,8 @@ export async function POST(req: NextRequest) {
           plan: text(48),
           start: iso,
           eligible: z.literal(true),
+          overrideReason: z.string().trim().min(5).max(240).optional(),
+          overrideConfirmed: z.literal(true).optional(),
           delivery: z
             .enum(["email", "whatsapp", "both", "in_person"])
             .default("in_person"),
@@ -1285,6 +1326,8 @@ export async function POST(req: NextRequest) {
           "plan",
           "start",
           "eligible",
+          "overrideReason",
+          "overrideConfirmed",
           "delivery",
           "method",
           "minutes",
@@ -1309,6 +1352,13 @@ export async function POST(req: NextRequest) {
         );
       }
       const v = b.data;
+      if (v.overrideReason && !v.overrideConfirmed)
+        return reject(
+          "form validation",
+          "schedule override confirmation",
+          "Confirm the schedule override.",
+          "overrideReason",
+        );
       if ((v.delivery === "email" || v.delivery === "both") && !v.email)
         return reject(
           "form validation",
@@ -1384,8 +1434,8 @@ export async function POST(req: NextRequest) {
           ],
           P1402: [
             "reservation validation",
-            "requested duration unavailable",
-            "That time cannot fit the requested duration. Refresh available times and choose another.",
+            availabilityMessage(error?.details).slice(0, 100),
+            availabilityMessage(error?.details),
             "start",
           ],
           "23P01": [
@@ -1532,11 +1582,34 @@ export async function POST(req: NextRequest) {
       target = id.data;
       break;
     }
+    case "rental": {
+      const parsed = z
+        .object({
+          id: uuid,
+          confirmed: z.literal(true),
+          transition: z.enum(["ready", "collect", "return"]),
+        })
+        .safeParse(body);
+      if (!parsed.success) return fail("Confirm the rental action.");
+      const { id, transition } = parsed.data;
+      const { error } = await client.rpc("arena_manage_rental", {
+        p_id: id,
+        p_action: transition,
+        p_actor: user.id,
+      });
+      return error
+        ? fail(
+            "Check the payment, scheduled pickup window, ticket validity and whether the PS5 has been returned.",
+            409,
+          )
+        : out({ ok: true });
+    }
     case "package": {
       const p = z
         .object({
           id: z.string().regex(/^[a-z0-9-]{1,48}$/),
           platform: z.enum(["pc", "ps5"]),
+          booking_mode: z.enum(["session", "rental"]).optional(),
           name: text(100),
           minutes: z.number().int().min(15).max(1440).multipleOf(15),
           price,
@@ -1553,7 +1626,11 @@ export async function POST(req: NextRequest) {
             .default(null),
           active: z.boolean(),
         })
-        .refine((v) => v.discount <= v.price)
+        .refine(
+          (v) =>
+            v.discount <= v.price &&
+            (v.booking_mode !== "rental" || v.platform === "ps5"),
+        )
         .safeParse(body.value);
       if (!p.success) return fail("Invalid plan details.");
       result = await client.from("gaming_packages").upsert(p.data);

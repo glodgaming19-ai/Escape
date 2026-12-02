@@ -114,6 +114,13 @@ export async function localFetch(
         keys.map((key, i) => identifier(key) + " => $" + (i + 1)).join(", ") +
         ")";
       const values = Object.values(args);
+      if (fn === "arena_availability_calendar") {
+        const { rows } = await db.query<{ data: unknown }>(
+          "select " + call + " as data",
+          values,
+        );
+        return Response.json(rows.map((row) => row.data));
+      }
       if (["arena_slots", "arena_days"].includes(fn))
         return Response.json(
           (await db.query("select * from " + call, values)).rows,

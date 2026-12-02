@@ -1,6 +1,16 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import {
+  availabilityMessage,
+  calendarStatus,
+  hoursLabel,
+  nextSlotLabel,
+  rentalStatus,
+  type Availability,
+  type Slot,
+} from "../lib/availability";
+import { RentalTimeFields } from "./rental-times";
 import { playArenaSound } from "../lib/arena-sound";
 import { StatusPill } from "./status-pill";
 import { CheckoutCard, type CheckoutDetails } from "./checkout-card";
@@ -24,11 +34,14 @@ import {
   settings,
   type Plan,
 } from "../lib/content";
-type Slot = { starts_at: string; ends_at: string; state: string };
 type Receipt = {
   reference: string;
   name: string;
   plan_name: string;
+  booking_mode?: "session" | "rental";
+  minutes: number;
+  rental_collected_at?: string | null;
+  rental_returned_at?: string | null;
   total: number;
   starts_at: string;
   ends_at: string;
@@ -171,16 +184,44 @@ function Summary({ b }: { b: Receipt }) {
       <dd>{b.name}</dd>
       <dt>Package</dt>
       <dd>{b.plan_name}</dd>
-      <dt>Date and time</dt>
-      <dd>
-        {ist(b.starts_at)} – {time(b.ends_at)} IST
-      </dd>
+      {b.booking_mode === "rental" ? (
+        <RentalTimeFields
+          start={b.starts_at}
+          end={b.ends_at}
+          minutes={b.minutes}
+        />
+      ) : (
+        <>
+          <dt>Date and time</dt>
+          <dd>
+            {ist(b.starts_at)} – {time(b.ends_at)} IST
+          </dd>
+        </>
+      )}
+      {b.rental_collected_at && (
+        <>
+          <dt>Actual pickup (IST)</dt>
+          <dd>{ist(b.rental_collected_at)}</dd>
+        </>
+      )}
+      {b.rental_returned_at && (
+        <>
+          <dt>Actual return (IST)</dt>
+          <dd>{ist(b.rental_returned_at)}</dd>
+        </>
+      )}
       <dt>Total</dt>
       <dd>{money(b.total)}</dd>
       <dt>Booking status</dt>
       <dd>
         <StatusPill
-          value={b.status === "pending" ? "pending confirmation" : b.status}
+          value={
+            b.booking_mode === "rental"
+              ? rentalStatus(b)
+              : b.status === "pending"
+                ? "pending confirmation"
+                : b.status
+          }
         />
       </dd>
       <dt>Payment</dt>
@@ -215,7 +256,10 @@ export function Booking({
     [date, setDate] = useState(initialDate || ""),
     [slot, setSlot] = useState<Slot>(),
     [slots, setSlots] = useState<Slot[]>([]),
-    [days, setDays] = useState<Record<string, boolean>>({});
+    [days, setDays] = useState<Record<string, Availability>>({});
+  const [calendarReady, setCalendarReady] = useState(false);
+  const [calendarNext, setCalendarNext] = useState<Availability | null>(null);
+  const [availability, setAvailability] = useState<Availability>();
   const [error, setError] = useState(""),
     [loading, setLoading] = useState(false),
     [receipt, setReceipt] = useState<{
@@ -243,6 +287,7 @@ export function Booking({
     website: "",
   });
   const selected = plans.find((p) => p.id === plan);
+  const rental = selected?.booking_mode === "rental";
   const [code, setCode] = useState("");
   const [coupon, setCoupon] = useState<{
     code: string;
@@ -297,19 +342,22 @@ export function Booking({
       setLoading(false);
     }
   }
+  const rentalSchedule = rental ? config.rental : null;
+  const periodStart = rentalSchedule?.start ?? config.start;
+  const periodEnd = rentalSchedule?.end ?? config.end;
   const firstDay = today();
   const maxDay =
     config.maxAdvance === null
-      ? config.end
+      ? periodEnd
       : new Date(Date.parse(firstDay) + config.maxAdvance * 86400000)
           .toISOString()
           .slice(0, 10);
   const dates: string[] = [];
   for (
     let d = new Date(
-      (config.start > today() ? config.start : today()) + "T00:00:00Z",
+      (periodStart > firstDay ? periodStart : firstDay) + "T00:00:00Z",
     );
-    d.toISOString().slice(0, 10) <= config.end &&
+    d.toISOString().slice(0, 10) <= periodEnd &&
     d.toISOString().slice(0, 10) <= maxDay &&
     dates.length < 90;
     d.setUTCDate(d.getUTCDate() + 1)
@@ -323,35 +371,45 @@ export function Booking({
       return;
     const ctrl = new AbortController();
     setDays({});
+    setCalendarNext(null);
+    setCalendarReady(false);
     const params = new URLSearchParams({
       action: "days",
       first: calendarFirst,
       last: calendarLast,
       plan,
     });
+    if (initialDate) params.set("preferred", initialDate);
     fetch("/api/arena?" + params, { signal: ctrl.signal })
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw Error(data.error);
         setDays(
-          Object.fromEntries(
-            data.map((v: { day: string; available: boolean }) => [
-              v.day,
-              v.available,
-            ]),
-          ),
+          Object.fromEntries(data.days.map((v: Availability) => [v.day, v])),
         );
+        setCalendarNext(data.next);
+        setDate((existing) => existing || data.next?.day || "");
+        setCalendarReady(true);
       })
       .catch((e) => {
         if (!ctrl.signal.aborted) setError(e.message);
       });
     return () => ctrl.abort();
-  }, [online, plan, step, calendarFirst, calendarLast, dateRefresh]);
+  }, [
+    online,
+    plan,
+    step,
+    calendarFirst,
+    calendarLast,
+    dateRefresh,
+    initialDate,
+  ]);
   useEffect(() => {
     if (!online || !plan || !date || step !== 3) return;
     const ctrl = new AbortController();
     setLoading(true);
     setSlots([]);
+    setAvailability(undefined);
     fetch(
       "/api/arena?action=slots&date=" +
         encodeURIComponent(date) +
@@ -362,7 +420,8 @@ export function Booking({
       .then(async (r) => {
         const v = await r.json();
         if (!r.ok) throw Error(v.error);
-        setSlots(v);
+        setAvailability(v);
+        setSlots(v.slots);
       })
       .catch((e) => {
         if (!ctrl.signal.aborted) setError(e.message);
@@ -372,6 +431,12 @@ export function Booking({
       });
     return () => ctrl.abort();
   }, [date, plan, online, step]);
+  function selectDate(day: string) {
+    setDate(day);
+    setCustomTime("");
+    setSlot(undefined);
+    go(3);
+  }
   function go(i: number) {
     setError("");
     setStep(i);
@@ -506,17 +571,13 @@ export function Booking({
         )}
       </div>
     );
-  if (config.paused || !dates.length || !online)
+  if (config.paused || !online)
     return (
       <div className="panel booking-panel">
         <h2>
-          {!dates.length
-            ? firstDay > config.end
-              ? "Festival bookings have ended"
-              : "Booking dates are not open yet"
-            : config.paused
-              ? "Bookings are paused"
-              : "Online booking is temporarily unavailable"}
+          {config.paused
+            ? "Bookings are paused"
+            : "Online booking is temporarily unavailable"}
         </h2>
         <p>Contact Escape Gaming Arena on Instagram for updates.</p>
         <a className="button" href={config.instagram}>
@@ -551,7 +612,9 @@ export function Booking({
             </strong>
             {slot && (
               <small>
-                {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
+                {rental && "Pickup "}
+                {ist(slot.starts_at)} {rental ? " · Return " : " – "}
+                {ist(slot.ends_at)} IST
               </small>
             )}
           </div>
@@ -603,6 +666,7 @@ export function Booking({
                   aria-pressed={p.id === plan}
                   onClick={() => {
                     setPlan(p.id);
+                    setDate(initialDate || "");
                     setSlot(undefined);
                     go(2);
                   }}
@@ -617,10 +681,60 @@ export function Booking({
       )}
       {step === 2 && (
         <>
-          <h2>Choose a date</h2>
-          {!Object.keys(days).length && !error && (
+          <h2>{rental ? "Choose a pickup date" : "Choose a date"}</h2>
+          {!calendarReady && calendarFirst && !error && (
             <p role="status">Checking available dates…</p>
           )}
+          {!calendarFirst && (
+            <p>
+              {availabilityMessage("outside_period", {
+                day: date,
+                mode: rental ? "rental" : "session",
+                periodStart,
+                periodEnd,
+                reason: "outside_period",
+                slots: [],
+              })}
+            </p>
+          )}
+          {calendarReady &&
+            date &&
+            (date < periodStart || date > periodEnd) && (
+              <p>
+                {availabilityMessage("outside_period", {
+                  day: date,
+                  mode: rental ? "rental" : "session",
+                  periodStart,
+                  periodEnd,
+                  reason: "outside_period",
+                  slots: [],
+                })}
+              </p>
+            )}
+          {calendarReady && days[date]?.reason && (
+            <p>{availabilityMessage(days[date].reason, days[date])}</p>
+          )}
+          {calendarReady && !calendarNext && (
+            <p>
+              There are no future times for this package in the current booking
+              window.
+            </p>
+          )}
+          {calendarNext && (
+            <div className="actions">
+              <button
+                className="button secondary"
+                onClick={() => selectDate(calendarNext.day)}
+              >
+                Select Next Available Date
+              </button>
+              <span>Next available {nextSlotLabel(calendarNext)}</span>
+            </div>
+          )}
+          {calendarReady &&
+            hoursLabel(days[date] ?? calendarNext ?? undefined) && (
+              <p>{hoursLabel(days[date] ?? calendarNext ?? undefined)}</p>
+            )}
           {error && (
             <button
               className="button secondary"
@@ -637,29 +751,13 @@ export function Booking({
               <button
                 key={d}
                 className="panel"
-                disabled={config.closed.includes(d) || days[d] !== true}
+                disabled={!days[d] || days[d].reason !== null}
                 aria-pressed={date === d}
-                onClick={() => {
-                  setDate(d);
-                  setSlot(undefined);
-                  go(3);
-                }}
+                onClick={() => selectDate(d)}
               >
                 <CalendarDays size={20} />
                 {label(d)}
-                <small>
-                  {config.closed.includes(d)
-                    ? "Closed"
-                    : days[d] === false
-                      ? "Unavailable"
-                      : d.endsWith("12-24")
-                        ? "Christmas Eve"
-                        : d.endsWith("12-25")
-                          ? "Christmas Day"
-                          : days[d]
-                            ? "Available"
-                            : ""}
-                </small>
+                <small>{days[d] ? calendarStatus(days[d].reason) : ""}</small>
               </button>
             ))}
           </div>
@@ -667,18 +765,31 @@ export function Booking({
       )}
       {step === 3 && (
         <>
-          <h2>Choose a start time</h2>
+          <h2>{rental ? "Choose a pickup time" : "Choose a start time"}</h2>
           <p>
             {label(date)} · {duration(selected?.minutes || 0)} · IST
           </p>
+          {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
           {loading ? (
             <div className="skeleton" aria-label="Loading time slots" />
-          ) : !slots.some((s) => s.state === "available") ? (
-            <p>
-              All gaming slots are currently booked or unavailable for this
-              date. Please select another date.
-            </p>
-          ) : null}
+          ) : (
+            availability?.reason && (
+              <p role="status">
+                {availabilityMessage(availability.reason, availability)}
+              </p>
+            )
+          )}
+          {availability?.next && (
+            <div className="actions">
+              <button
+                className="button secondary"
+                onClick={() => selectDate(availability.next!.day)}
+              >
+                Select Next Available Date
+              </button>
+              <span>Next available {nextSlotLabel(availability.next)}</span>
+            </div>
+          )}
           <div className="slot-grid">
             {slots.map((s) => (
               <button
@@ -694,7 +805,9 @@ export function Booking({
                 {time(s.starts_at)}
                 <small>
                   {s.state === "available"
-                    ? "Ends " + time(s.ends_at)
+                    ? rental
+                      ? "Return " + ist(s.ends_at)
+                      : "Ends " + time(s.ends_at)
                     : s.state}
                 </small>
               </button>
@@ -707,9 +820,13 @@ export function Booking({
               void useCustomTime();
             }}
           >
-            <h3>Choose a custom start time</h3>
+            <h3>
+              {rental
+                ? "Choose a custom pickup time"
+                : "Choose a custom start time"}
+            </h3>
             <label>
-              Start time (IST)
+              {rental ? "Pickup Time (IST)" : "Start time (IST)"}
               <input
                 type="time"
                 required
@@ -719,7 +836,7 @@ export function Booking({
             </label>
             {customEnd && (
               <p>
-                Estimated end{" "}
+                {rental ? "Expected Return " : "Estimated end "}
                 <strong>{ist(customEnd.toISOString())} IST</strong>
               </p>
             )}
@@ -910,10 +1027,20 @@ export function Booking({
             <dd>
               {selected.name} · {duration(selected.minutes)}
             </dd>
-            <dt>When</dt>
-            <dd>
-              {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
-            </dd>
+            {rental ? (
+              <RentalTimeFields
+                start={slot.starts_at}
+                end={slot.ends_at}
+                minutes={selected.minutes}
+              />
+            ) : (
+              <>
+                <dt>When</dt>
+                <dd>
+                  {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
+                </dd>
+              </>
+            )}
             <dt>Base price</dt>
             <dd>{money(selected.price)}</dd>
             <dt>Discount</dt>
@@ -1068,7 +1195,20 @@ export function Tracking() {
             <article className="checkout-card digital-ticket">
               <div>
                 <span className="eyebrow">ESCAPE GAMING ARENA</span>
-                <h3>Digital Gaming Ticket</h3>
+                <h3>
+                  {result.booking.booking_mode === "rental"
+                    ? "Take-Home PS5 Pickup Ticket"
+                    : "Digital Gaming Ticket"}
+                </h3>
+                {result.booking.booking_mode === "rental" && (
+                  <dl className="summary">
+                    <RentalTimeFields
+                      start={result.booking.starts_at}
+                      end={result.booking.ends_at}
+                      minutes={result.booking.minutes}
+                    />
+                  </dl>
+                )}
                 <p>Invoice {result.ticket.invoice}</p>
                 <p>
                   Valid until {ist(result.ticket.expires)} IST ·{" "}
@@ -1076,9 +1216,9 @@ export function Tracking() {
                 </p>
                 {result.ticket.state === "available" && (
                   <p>
-                    Show the private QR at check-in. Include the QR if you take
-                    a screenshot. Staff can redeem the ticket once during your
-                    scheduled window.
+                    {result.booking.booking_mode === "rental"
+                      ? "Show this private QR when you collect the console. Staff record the handover and return."
+                      : "Show the private QR at check-in. Include the QR if you take a screenshot. Staff can redeem the ticket once during your scheduled window."}
                   </p>
                 )}
                 <button

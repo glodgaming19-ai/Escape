@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 import { AdminDrawer } from "./admin-drawer";
 import { SystemHealth } from "./system-health";
 import { FrontDeskPayment } from "./front-desk-payment";
+import { AdminRental } from "./admin-rental";
+import { rentalStatus } from "../lib/availability";
 import { ManualBooking } from "./manual-booking";
 import { DeliverySettings } from "./delivery-settings";
 import { BookingRecord } from "./booking-record";
@@ -83,6 +85,9 @@ type Booking = {
   email: string | null;
   offline_method?: string | null;
   platform: string;
+  booking_mode?: "session" | "rental";
+  rental_collected_at?: string | null;
+  rental_returned_at?: string | null;
   plan_name: string;
   minutes: number;
   total: number;
@@ -162,6 +167,7 @@ type Data = {
   reservations: {
     id: string;
     period: string;
+    resources?: string;
     kind: string;
     booking_id: string | null;
   }[];
@@ -762,7 +768,12 @@ export function Dashboard({
   );
   const reservations = (data?.reservations ?? []).map((r) => {
     const [start, end] = r.period.slice(1, -1).replaceAll('"', "").split(",");
-    return { ...r, start, end };
+    return {
+      ...r,
+      start,
+      end,
+      usesDisplay: r.resources ? r.resources.endsWith(",4)}") : true,
+    };
   });
   const config = { ...settings, ...site.settings };
   const overrides = (
@@ -796,28 +807,40 @@ export function Dashboard({
         if (
           !reservations.some(
             (r) =>
-              Date.parse(r.start) < stamp + 900000 && Date.parse(r.end) > stamp,
+              r.usesDisplay &&
+              Date.parse(r.start) < stamp + 900000 &&
+              Date.parse(r.end) > stamp,
           )
         )
           remainingSlots++;
     }
     available += (end - start) / 60000;
-    reserved += reservations.reduce(
-      (minutes, r) =>
-        minutes +
-        Math.max(
-          0,
-          Math.min(end, Date.parse(r.end)) -
-            Math.max(start, Date.parse(r.start)),
-        ) /
-          60000,
-      0,
-    );
+    reserved += reservations
+      .filter((r) => r.usesDisplay)
+      .reduce(
+        (minutes, r) =>
+          minutes +
+          Math.max(
+            0,
+            Math.min(end, Date.parse(r.end)) -
+              Math.max(start, Date.parse(r.start)),
+          ) /
+            60000,
+        0,
+      );
   }
   const availabilityConflicts = active.filter((b) => {
     if (Date.parse(b.ends_at) < Date.now()) return false;
     const date = dateIST(b.starts_at);
     const opening = overrides?.[date] ?? config;
+    if (b.booking_mode === "rental") {
+      const rental = config.rental;
+      return (
+        date < (rental?.start ?? config.start) ||
+        date > (rental?.end ?? config.end) ||
+        !config.ps5
+      );
+    }
     const ending = dateIST(b.ends_at);
     const crossed = ending !== date;
     const closes = overrides?.[ending]?.close ?? config.close;
@@ -1353,10 +1376,62 @@ export function Dashboard({
               ) && (
                 <>
                   {["Bookings", "Booking Calendar"].includes(tab) && (
-                    <ManualBooking
-                      packages={data.packages}
-                      refresh={() => void load().catch(() => {})}
-                    />
+                    <>
+                      {bookings
+                        .filter(
+                          (b) =>
+                            b.booking_mode === "rental" &&
+                            b.rental_collected_at &&
+                            !b.rental_returned_at &&
+                            Date.parse(b.ends_at) <= Date.now(),
+                        )
+                        .map((b) => (
+                          <div className="panel error" role="alert" key={b.id}>
+                            PS5 rental {b.reference} is overdue. New PS5
+                            reservations are blocked until the console returns.
+                            Review upcoming PS5 bookings.
+                            <ul>
+                              {active
+                                .filter(
+                                  (item) =>
+                                    item.id !== b.id &&
+                                    item.platform === "ps5" &&
+                                    item.status !== "completed" &&
+                                    Date.parse(item.ends_at) > Date.now(),
+                                )
+                                .slice()
+                                .sort(
+                                  (a, c) =>
+                                    Date.parse(a.starts_at) -
+                                    Date.parse(c.starts_at),
+                                )
+                                .slice(0, 3)
+                                .map((item) => (
+                                  <li key={item.id}>
+                                    <button
+                                      className="text-link"
+                                      onClick={() => setSelected(item)}
+                                    >
+                                      {item.reference} · {ist(item.starts_at)}{" "}
+                                      IST
+                                    </button>
+                                  </li>
+                                ))}
+                            </ul>
+                            <button
+                              className="text-link"
+                              onClick={() => setSelected(b)}
+                            >
+                              Manage overdue rental
+                            </button>
+                          </div>
+                        ))}
+                      <ManualBooking
+                        packages={data.packages}
+                        config={config}
+                        refresh={() => void load().catch(() => {})}
+                      />
+                    </>
                   )}
                   {tab === "Booking Calendar" && (
                     <>
@@ -1441,7 +1516,9 @@ export function Dashboard({
                               Date.now(),
                               midnight + hours.open * 60000,
                             );
-                            for (const period of periods) {
+                            for (const period of periods.filter(
+                              (r) => r.usesDisplay,
+                            )) {
                               const from = Date.parse(period.start),
                                 until = Date.parse(period.end);
                               if (from > cursor)
@@ -1467,7 +1544,7 @@ export function Dashboard({
                               </h3>
                               {date && ["daily", "weekly"].includes(view) && (
                                 <div className="calendar-free">
-                                  <strong>Open time</strong>
+                                  <strong>Shared display open time</strong>
                                   {gaps
                                     .filter(([a, b]) => b - a >= 900000)
                                     .map(([a, b]) => (
@@ -1508,10 +1585,18 @@ export function Dashboard({
                                           onClick={() => setSelected(b)}
                                         >
                                           {b.plan_name}{" "}
-                                          <StatusPill value={b.status} />{" "}
-                                          {dateIST(b.starts_at) !==
-                                            dateIST(b.ends_at) &&
-                                            " · Overnight"}
+                                          <StatusPill
+                                            value={
+                                              b.booking_mode === "rental"
+                                                ? rentalStatus(b)
+                                                : b.status
+                                            }
+                                          />{" "}
+                                          {b.booking_mode === "rental"
+                                            ? " · Take-home rental"
+                                            : dateIST(b.starts_at) !==
+                                                dateIST(b.ends_at) &&
+                                              " · Overnight"}
                                         </button>
                                       ) : (
                                         <button
@@ -1862,7 +1947,13 @@ export function Dashboard({
                 >
                   <div className="drawer-status">
                     <StatusPill
-                      value={current.archived_at ? "archived" : current.status}
+                      value={
+                        current.archived_at
+                          ? "archived"
+                          : current.booking_mode === "rental"
+                            ? rentalStatus(current)
+                            : current.status
+                      }
                     />
                     <StatusPill value={current.payment} />
                     <strong>{money(current.total)}</strong>
@@ -1881,6 +1972,20 @@ export function Dashboard({
                     {current.plan_name} · {current.platform.toUpperCase()} ·{" "}
                     {current.minutes} min
                   </p>
+                  {current.booking_mode === "rental" && (
+                    <AdminRental
+                      booking={current}
+                      busy={busy}
+                      action={(transition) =>
+                        void request({
+                          action: "rental",
+                          id: current.id,
+                          transition,
+                          confirmed: true,
+                        })
+                      }
+                    />
+                  )}
                   {current.delivery_preference && (
                     <p>
                       Ticket delivery via{" "}
@@ -1928,6 +2033,12 @@ export function Dashboard({
                       .filter(
                         (s) =>
                           s !== "rescheduled" &&
+                          !(
+                            current.booking_mode === "rental" &&
+                            (["ready", "started", "completed"].includes(s) ||
+                              (current.rental_collected_at &&
+                                !current.rental_returned_at))
+                          ) &&
                           !(
                             s === "started" && current.payment === "received"
                           ) &&
@@ -2100,26 +2211,29 @@ export function Dashboard({
                       </form>
                     </>
                   )}
-                  {statusActions[current.status]?.includes("rescheduled") && (
-                    <form
-                      onSubmit={form(async (f) => {
-                        await request({
-                          action: "booking",
-                          id: current.id,
-                          status: "rescheduled",
-                          start: local(f.get("start")),
-                        });
-                      })}
-                    >
-                      <label>
-                        Reschedule to (IST)
-                        <input name="start" type="datetime-local" required />
-                      </label>
-                      <button className="button" disabled={busy}>
-                        Reschedule
-                      </button>
-                    </form>
-                  )}
+                  {statusActions[current.status]?.includes("rescheduled") &&
+                    !current.rental_collected_at && (
+                      <form
+                        onSubmit={form(async (f) => {
+                          await request({
+                            action: "booking",
+                            id: current.id,
+                            status: "rescheduled",
+                            start: local(f.get("start")),
+                          });
+                        })}
+                      >
+                        <label>
+                          {current.booking_mode === "rental"
+                            ? "Reschedule pickup to (IST)"
+                            : "Reschedule to (IST)"}
+                          <input name="start" type="datetime-local" required />
+                        </label>
+                        <button className="button" disabled={busy}>
+                          Reschedule
+                        </button>
+                      </form>
+                    )}
                   <form
                     key={current.id}
                     onSubmit={form(async (f) => {
@@ -2267,7 +2381,12 @@ export function Dashboard({
                           {p.platform.toUpperCase()} · {p.minutes} min ·{" "}
                           {money(p.price)}
                         </p>
-                        <p>{p.active ? "Active" : "Inactive"}</p>
+                        <p>
+                          {p.booking_mode === "rental"
+                            ? "Take-home rental"
+                            : "In-arena session"}{" "}
+                          · {p.active ? "Active" : "Inactive"}
+                        </p>
                         <button
                           className="text-link"
                           onClick={() => setPlan(p)}
@@ -2288,6 +2407,7 @@ export function Dashboard({
                             id: f.get("id"),
                             name: f.get("name"),
                             platform: f.get("platform"),
+                            booking_mode: f.get("booking_mode"),
                             minutes: Number(f.get("minutes")),
                             price: validMoney(f.get("price")),
                             discount: validMoney(f.get("discount")),
@@ -2333,6 +2453,16 @@ export function Dashboard({
                       <select name="platform" defaultValue={editPlan?.platform}>
                         <option value="ps5">PS5</option>
                         <option value="pc">PC</option>
+                      </select>
+                    </label>
+                    <label>
+                      Booking mode
+                      <select
+                        name="booking_mode"
+                        defaultValue={editPlan?.booking_mode ?? "session"}
+                      >
+                        <option value="session">In-arena gaming session</option>
+                        <option value="rental">Take-home PS5 rental</option>
                       </select>
                     </label>
                     <label>
@@ -2752,6 +2882,19 @@ export function Dashboard({
                           open: minuteField(f.get("openTime")),
                           close: minuteField(f.get("closeTime")) || 1440,
                           overnight: f.get("overnight") === "on",
+                          rental:
+                            f.get("rentalSchedule") === "on"
+                              ? {
+                                  start: f.get("rentalStart"),
+                                  end: f.get("rentalEnd"),
+                                  pickupOpen: minuteField(f.get("pickupOpen")),
+                                  pickupClose:
+                                    minuteField(f.get("pickupClose")) || 1440,
+                                  returnOpen: minuteField(f.get("returnOpen")),
+                                  returnClose:
+                                    minuteField(f.get("returnClose")) || 1440,
+                                }
+                              : null,
                           ps5: f.get("ps5") === "on",
                           pc: f.get("pc") === "on",
                           buffer: Number(f.get("buffer")),
@@ -2771,6 +2914,79 @@ export function Dashboard({
                     Both devices use one shared display. Overnight approval
                     allows eligible bookings to carry into the next open day.
                   </p>
+                  <fieldset className="panel stack">
+                    <legend>Take-home rental schedule</legend>
+                    <label className="check">
+                      <input
+                        name="rentalSchedule"
+                        type="checkbox"
+                        defaultChecked={Boolean(config.rental)}
+                      />
+                      Use separate rental dates and handover hours
+                    </label>
+                    <p>
+                      Pickup dates set when rentals can begin. Returns can fall
+                      on the next date, within their own hours.
+                    </p>
+                    <div className="custom-grid">
+                      <label>
+                        First pickup date
+                        <input
+                          name="rentalStart"
+                          type="date"
+                          defaultValue={config.rental?.start ?? config.start}
+                        />
+                      </label>
+                      <label>
+                        Last pickup date
+                        <input
+                          name="rentalEnd"
+                          type="date"
+                          defaultValue={config.rental?.end ?? config.end}
+                        />
+                      </label>
+                      <label>
+                        Pickup opens (IST)
+                        <input
+                          name="pickupOpen"
+                          type="time"
+                          defaultValue={clockField(
+                            config.rental?.pickupOpen ?? config.open,
+                          )}
+                        />
+                      </label>
+                      <label>
+                        Pickup closes (IST)
+                        <input
+                          name="pickupClose"
+                          type="time"
+                          defaultValue={clockField(
+                            (config.rental?.pickupClose ?? config.close) % 1440,
+                          )}
+                        />
+                      </label>
+                      <label>
+                        Returns open (IST)
+                        <input
+                          name="returnOpen"
+                          type="time"
+                          defaultValue={clockField(
+                            config.rental?.returnOpen ?? config.open,
+                          )}
+                        />
+                      </label>
+                      <label>
+                        Returns close (IST)
+                        <input
+                          name="returnClose"
+                          type="time"
+                          defaultValue={clockField(
+                            (config.rental?.returnClose ?? config.close) % 1440,
+                          )}
+                        />
+                      </label>
+                    </div>
+                  </fieldset>
                   <div className="custom-grid">
                     <label>
                       First operating date

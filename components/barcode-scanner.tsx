@@ -8,6 +8,8 @@ import type { ScannerDecoder, ScanRegion } from "./decode-ticket-image";
 
 const states: Record<string, string> = {
   valid: "Valid ticket. Ready to activate.",
+  rental_ticket:
+    "Valid pickup ticket. Confirm physical handover from the rental booking record.",
   activated: "Ticket redeemed. Session started.",
   redeemed: "This ticket was already redeemed.",
   expired: "Ticket or scheduled booking has expired.",

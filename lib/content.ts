@@ -1,6 +1,7 @@
 export type Plan = {
   id: string;
   platform: string;
+  booking_mode?: "session" | "rental";
   name: string;
   minutes: number;
   price: number;
@@ -23,9 +24,9 @@ export function planTotal(plan: Plan) {
     : regular;
 }
 export const longOffer = {
-  title: "24-HOUR PS5 + GTA VI EXPERIENCE",
+  title: "24-HOUR TAKE-HOME PS5 RENTAL",
   text: "₹1,999 · One full day on PS5. Overnight dates require arena approval. View booking policies before checkout.",
-  button: "Book 24-Hour Experience",
+  button: "Check Rental Availability",
   href: "/book?plan=ps5-24h",
   image: "/ps5-24h.webp",
   active: true,
@@ -93,6 +94,7 @@ export const plans: Plan[] = [
           image: longOffer.image,
           description: longOffer.text,
           featured: "best value" as const,
+          booking_mode: "rental" as const,
         }
       : {}),
   })),
@@ -108,7 +110,16 @@ export const plans: Plan[] = [
 export function contactPhoneLabel(value: string) {
   return value.replace(/^(\+91)(\d{5})(\d{5})$/, "$1 $2 $3");
 }
+export type RentalSchedule = {
+  start: string;
+  end: string;
+  pickupOpen: number;
+  pickupClose: number;
+  returnOpen: number;
+  returnClose: number;
+};
 export const settings = {
+  rental: null as RentalSchedule | null,
   contactPhone: "+919226462473",
   start: "2026-12-21",
   end: "2026-12-27",

@@ -1,10 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ist, money, planTotal, type Plan } from "../lib/content";
+import {
+  availabilityMessage,
+  hoursLabel,
+  nextSlotLabel,
+  type Availability,
+  type Slot,
+} from "../lib/availability";
+import { RentalTimeFields } from "./rental-times";
+import { ist, money, planTotal, settings, type Plan } from "../lib/content";
 import { phone } from "../lib/customer-details";
 
-type Slot = { starts_at: string; ends_at: string; total: number };
 type Created = {
   id: string;
   tracking: string;
@@ -26,14 +33,16 @@ const timeLabel = (value: string) =>
 
 export function ManualBooking({
   packages,
+  config,
   refresh,
 }: {
   packages: Plan[];
+  config: typeof settings;
   refresh: () => void;
 }) {
   const active = packages.filter((p) => p.active);
   const [packageId, setPackageId] = useState(active[0]?.id ?? "");
-  const [day, setDay] = useState(indianDate);
+  const [day, setDay] = useState("");
   const [customTime, setCustomTime] = useState<string>();
   const [minutes, setMinutes] = useState("");
   const [slots, setSlots] = useState<Slot[]>([]);
@@ -49,6 +58,9 @@ export function ManualBooking({
   const [saving, setSaving] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const [availabilityError, setAvailabilityError] = useState("");
+  const [availability, setAvailability] = useState<Availability>();
+  const [nextDate, setNextDate] = useState<Availability | null>(null);
+  const [override, setOverride] = useState(false);
   const [error, setError] = useState<{
     field?: string;
     error: string;
@@ -58,6 +70,8 @@ export function ManualBooking({
   const [barcode, setBarcode] = useState("");
   const [copied, setCopied] = useState(false);
   const plan = active.find((p) => p.id === packageId);
+  const rental = plan?.booking_mode === "rental";
+  const periodStart = (rental ? config.rental?.start : null) ?? config.start;
   const slot = slots.find((s) => s.starts_at === start);
   const total =
     (slot?.total ?? (plan ? planTotal(plan) : 0)) -
@@ -69,7 +83,6 @@ export function ManualBooking({
 
   useEffect(() => {
     if (
-      !day ||
       !packageId ||
       customTime === "" ||
       (minutes && !(Number(minutes) >= 1 && Number(minutes) <= 1440))
@@ -86,9 +99,10 @@ export function ManualBooking({
         const q = new URLSearchParams({
           manualSlots: "",
           plan: packageId,
-          day,
         });
-        if (minutes) q.set("minutes", minutes);
+        if (day) q.set("day", day);
+        if (minutes && !rental) q.set("minutes", minutes);
+        if (override) q.set("override", "true");
         if (customTime) q.set("time", customTime);
         const response = await fetch("/api/admin?" + q, {
           signal: controller.signal,
@@ -97,6 +111,15 @@ export function ManualBooking({
         const data = await response.json();
         if (!response.ok) throw Error(data.error);
         if (controller.signal.aborted) return;
+        setNextDate(data.next ?? null);
+        if (!day) {
+          setDay(
+            data.next?.day ??
+              (periodStart > indianDate() ? periodStart : indianDate()),
+          );
+          return;
+        }
+        setAvailability(data);
         setSlots(data.slots);
         setStart((previous) =>
           customTime
@@ -122,7 +145,16 @@ export function ManualBooking({
       clearInterval(timer);
       request?.abort();
     };
-  }, [day, minutes, packageId, refreshCount, customTime]);
+  }, [
+    day,
+    minutes,
+    packageId,
+    refreshCount,
+    customTime,
+    override,
+    periodStart,
+    rental,
+  ]);
 
   const fieldError = (name: string) =>
     error?.field === name && (
@@ -229,11 +261,20 @@ export function ManualBooking({
             </p>
           )}
           {barcode && (
-            <img
-              className="manual-ticket-preview"
-              src={barcode}
-              alt="Gaming session check-in barcode"
-            />
+            <div className="stack">
+              <img
+                className="manual-ticket-preview"
+                src={barcode}
+                alt="Booking ticket barcode"
+              />
+              <a
+                className="button secondary"
+                download={created.reference + "-ticket.png"}
+                href={barcode}
+              >
+                Download Ticket Barcode
+              </a>
+            </div>
           )}
         </section>
       ) : (
@@ -243,6 +284,13 @@ export function ManualBooking({
             event.preventDefault();
             if (!slot || saving) return;
             const f = new FormData(event.currentTarget);
+            if (
+              override &&
+              !window.confirm(
+                "Confirm the schedule override. Existing equipment reservations still apply.",
+              )
+            )
+              return;
             if (
               (fullPayment || method === "complimentary") &&
               !window.confirm(
@@ -261,14 +309,18 @@ export function ManualBooking({
                   name: f.get("name"),
                   email: f.get("email") || undefined,
                   phone: mobile || null,
-                  whatsapp: withWhatsApp ? whatsapp || null : null,
+                  whatsapp: whatsapp || null,
                   delivery,
                   method,
                   received: fullPayment
                     ? Math.round(Number(received ?? total / 100) * 100)
                     : undefined,
                   expected: total,
-                  minutes: minutes ? Number(minutes) : undefined,
+                  minutes: minutes && !rental ? Number(minutes) : undefined,
+                  overrideReason: override
+                    ? f.get("overrideReason")
+                    : undefined,
+                  overrideConfirmed: override ? true : undefined,
                   discount: Math.round(Number(discount) * 100),
                   extra: Math.round(Number(extra) * 100),
                   utr: f.get("utr") || undefined,
@@ -307,6 +359,7 @@ export function ManualBooking({
                 value={packageId}
                 onChange={(e) => {
                   setPackageId(e.target.value);
+                  setMinutes("");
                   setSlots([]);
                   setStart("");
                 }}
@@ -319,25 +372,29 @@ export function ManualBooking({
               </select>
               {fieldError("plan")}
             </label>
+            {!rental && (
+              <label>
+                Custom duration (optional, minutes)
+                <input
+                  name="minutes"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  placeholder={String(plan?.minutes ?? "")}
+                  value={minutes}
+                  onChange={(e) => {
+                    setMinutes(e.target.value);
+                    setSlots([]);
+                    setStart("");
+                  }}
+                />
+                {fieldError("minutes")}
+              </label>
+            )}
             <label>
-              Custom duration (optional, minutes)
-              <input
-                name="minutes"
-                type="number"
-                min={1}
-                max={1440}
-                placeholder={String(plan?.minutes ?? "")}
-                value={minutes}
-                onChange={(e) => {
-                  setMinutes(e.target.value);
-                  setSlots([]);
-                  setStart("");
-                }}
-              />
-              {fieldError("minutes")}
-            </label>
-            <label>
-              Booking date (IST, required)
+              {rental
+                ? "Pickup Date (IST, required)"
+                : "Booking date (IST, required)"}
               <input
                 type="date"
                 required
@@ -351,7 +408,7 @@ export function ManualBooking({
               />
             </label>
             <label>
-              Start (IST)
+              {rental ? "Pickup Time (IST)" : "Start (IST)"}
               {customTime === undefined ? (
                 <select
                   name="start"
@@ -383,31 +440,57 @@ export function ManualBooking({
               {fieldError("start")}
             </label>
           </div>
+          {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
           <div className="actions">
             <p role="status">
               {loading
                 ? "Checking live availability…"
                 : availabilityError ||
-                  (customTime === ""
-                    ? "Enter a start time to check availability"
+                  (availability?.reason
+                    ? availabilityMessage(availability.reason, availability)
                     : slots.length
                       ? "Live availability checked"
-                      : "No available times for this date and duration")}
+                      : customTime === ""
+                        ? "Enter a start time to check availability"
+                        : "")}
             </p>
-            <button
-              type="button"
-              className="button secondary"
-              onClick={() => {
-                setCustomTime(customTime === undefined ? "" : undefined);
-                setSlots([]);
-                setStart("");
-                setLoading(false);
-              }}
-            >
-              {customTime === undefined
-                ? "Enter a specific time"
-                : "Choose from available times"}
-            </button>
+            {nextDate && (
+              <>
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => {
+                    setDay(nextDate.day);
+                    setCustomTime(undefined);
+                    setOverride(false);
+                    setSlots([]);
+                    setStart("");
+                    setRefreshCount((n) => n + 1);
+                  }}
+                >
+                  Select Next Available Date
+                </button>
+                <span>Next available {nextSlotLabel(nextDate)}</span>
+              </>
+            )}
+            {!override && (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => {
+                  setCustomTime(customTime === undefined ? "" : undefined);
+                  setSlots([]);
+                  setStart("");
+                  setLoading(false);
+                }}
+              >
+                {customTime === undefined
+                  ? rental
+                    ? "Enter a custom pickup time"
+                    : "Enter a specific time"
+                  : "Choose from available times"}
+              </button>
+            )}
             <button
               type="button"
               className="button secondary"
@@ -416,7 +499,45 @@ export function ManualBooking({
               Refresh Times
             </button>
           </div>
-          {slot && <p>Session ends {ist(slot.ends_at)} IST</p>}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={override}
+              onChange={(e) => {
+                setOverride(e.target.checked);
+                setCustomTime(e.target.checked ? "" : undefined);
+                setSlots([]);
+                setStart("");
+                setAvailability(undefined);
+                setLoading(false);
+              }}
+            />
+            Administrator scheduling override
+          </label>
+          {override && (
+            <label>
+              Override reason (required)
+              <textarea
+                name="overrideReason"
+                minLength={5}
+                maxLength={240}
+                required
+              />
+              {fieldError("overrideReason")}
+            </label>
+          )}
+          {slot &&
+            (rental && plan ? (
+              <dl className="summary">
+                <RentalTimeFields
+                  start={slot.starts_at}
+                  end={slot.ends_at}
+                  minutes={plan.minutes}
+                />
+              </dl>
+            ) : (
+              <p>Session ends {ist(slot.ends_at)} IST</p>
+            ))}
           <div className="custom-grid">
             <label>
               Name (required)
@@ -453,13 +574,17 @@ export function ManualBooking({
               />
               {fieldError("phone")}
             </label>
-            {withEmail && (
-              <label>
-                Email (required)
-                <input name="email" type="email" required maxLength={254} />
-                {fieldError("email")}
-              </label>
-            )}
+            <label>
+              Email {withEmail ? "(required for delivery)" : "(optional)"}
+              <input
+                name="email"
+                type="email"
+                required={withEmail}
+                maxLength={254}
+                autoComplete="email"
+              />
+              {fieldError("email")}
+            </label>
             {withWhatsApp && (
               <label>
                 WhatsApp number (if different)

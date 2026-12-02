@@ -207,11 +207,15 @@ export function PriceSection({ data }: { data: Arena }) {
                   data.settings[platform as "ps5" | "pc"] &&
                   !data.settings.paused &&
                   !data.settings.maintenance &&
-                  data.settings.end >= today &&
+                  (p.booking_mode === "rental"
+                    ? (data.settings.rental?.end ?? data.settings.end)
+                    : data.settings.end) >= today &&
                   (!p.available_until || p.available_until >= today) &&
                   (!p.available_from ||
-                    p.available_from <= data.settings.end) &&
-                  (!flagship || data.settings.overnight);
+                    p.available_from <=
+                      (p.booking_mode === "rental"
+                        ? (data.settings.rental?.end ?? data.settings.end)
+                        : data.settings.end));
                 return (
                   <article
                     className={
@@ -267,13 +271,15 @@ export function PriceSection({ data }: { data: Arena }) {
                       {p.description && <p>{p.description}</p>}
                       <ul>
                         <li>
-                          {platform === "ps5"
-                            ? "Private solo play · DualSense controller"
-                            : "Solo play · Keyboard and mouse"}
+                          {p.booking_mode === "rental"
+                            ? "Take-home console rental · DualSense controller"
+                            : platform === "ps5"
+                              ? "Private solo play · DualSense controller"
+                              : "Solo play · Keyboard and mouse"}
                         </li>
-                        {flagship ? (
+                        {p.booking_mode === "rental" ? (
                           <li>
-                            Overnight session ·{" "}
+                            Scheduled pickup and return ·{" "}
                             <Link href="/policies#booking">Booking terms</Link>
                           </li>
                         ) : (
