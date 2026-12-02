@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
 import {
   plans,
@@ -30,15 +31,31 @@ export function db() {
     { auth },
   );
 }
-export async function content() {
-  const defaults = { plans, settings, offers, events, faq };
-  if (!configured()) return { ...defaults, online: false };
+async function readPublicContent() {
   const client = db();
   const [p, c] = await Promise.all([
     client.from("gaming_packages").select("*").order("minutes"),
     client.from("website_settings").select("value").eq("id", 1).single(),
   ]);
-  if (p.error || c.error) return { ...defaults, online: false };
+  if (p.error || c.error) throw Error("Public content is unavailable.");
+  return { p, c };
+}
+const readCachedPublicContent = unstable_cache(
+  readPublicContent,
+  ["arena-public-catalog"],
+  {
+    tags: ["arena-public-catalog"],
+    revalidate: 30,
+  },
+);
+export async function content() {
+  const defaults = { plans, settings, offers, events, faq };
+  if (!configured()) return { ...defaults, online: false };
+  const result = await (
+    localMode() ? readPublicContent() : readCachedPublicContent()
+  ).catch(() => null);
+  if (!result) return { ...defaults, online: false };
+  const { p, c } = result;
   const value = c.data.value;
   return {
     ...defaults,

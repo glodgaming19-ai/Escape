@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { getImageProps } from "next/image";
+import { StatusPill } from "./status-pill";
 import {
   ArrowRight,
   CalendarDays,
@@ -138,98 +140,195 @@ export function OfferSection({
     </section>
   );
 }
+const packageArtwork: Record<string, string> = {
+  quick: "quick",
+  mini: "mini",
+  standard: "standard",
+  "ps5-2h": "ps5-2h",
+  marathon: "marathon",
+  "ps5-4h": "ps5-4h",
+  ultimate: "ultimate",
+  "ps5-6h": "ps5-6h",
+  "ps5-8h": "ps5-8h",
+  "ps5-10h": "ps5-10h",
+  "ps5-12h": "ps5-12h",
+  "ps5-24h": "ps5-24h",
+  minecraft: "minecraft",
+};
+
 export function PriceSection({ data }: { data: Arena }) {
+  const hourly = data.plans.find(
+    (p) => p.id === "standard" && p.minutes === 60 && p.active,
+  );
+  const base = hourly ? planTotal(hourly) : 0;
+  const today = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Kolkata",
+  }).format(new Date());
   return (
-    <section className="section wrap">
+    <section className="section wrap pricing-catalog">
       {["ps5", "pc"].map((platform) => (
-        <div id={platform} key={platform}>
+        <div id={platform} key={platform} className="price-category">
           <Heading
-            label={platform === "ps5" ? "PLAYSTATION 5" : "MINECRAFT ON PC"}
-            title={platform === "ps5" ? "PS5 gaming plans" : "PC gaming plans"}
+            label={platform === "ps5" ? "PLAYSTATION 5" : "PC GAMING"}
+            title={
+              platform === "ps5"
+                ? "Choose your PS5 session"
+                : "Build your own adventure"
+            }
           />
-          <div className="price-grid">
+          <div className="price-grid v2-price-grid">
             {data.plans
               .filter((p) => p.platform === platform)
-              .map((p) => {
-                const hourly = data.plans.find(
-                  (i) => i.id === "standard" && i.minutes === 60 && i.active,
-                );
-                const base = hourly ? planTotal(hourly) : 0;
+              .sort((a, b) => a.minutes - b.minutes)
+              .map((p, i) => {
+                const flagship = p.minutes === 1440;
+                const seed = packageArtwork[p.id];
+                const customImage =
+                  p.image &&
+                  ![
+                    "/hero.webp",
+                    "/marathon.webp",
+                    "/ps5-24h.webp",
+                    "/pc.webp",
+                  ].includes(p.image);
+                const art = customImage
+                  ? p.image!
+                  : "/packages/" +
+                    (seed ??
+                      (platform === "pc" ? "platform-pc" : "platform-ps5")) +
+                    ".webp";
+                const price = planTotal(p);
                 const saving =
-                  p.minutes >= 180 &&
-                  p.platform === "ps5" &&
-                  (base * p.minutes) / 60 - planTotal(p);
+                  platform === "ps5" && p.minutes >= 180
+                    ? Math.round((base * p.minutes) / 60) - price
+                    : 0;
+                const available =
+                  p.active &&
+                  data.settings[platform as "ps5" | "pc"] &&
+                  !data.settings.paused &&
+                  !data.settings.maintenance &&
+                  data.settings.end >= today &&
+                  (!p.available_until || p.available_until >= today) &&
+                  (!p.available_from ||
+                    p.available_from <= data.settings.end) &&
+                  (!flagship || data.settings.overnight);
                 return (
                   <article
-                    className={"panel price " + (p.featured ? "featured" : "")}
+                    className={
+                      "v2-price-card " +
+                      (flagship ? "flagship" : p.featured ? "highlight" : "")
+                    }
                     key={p.id}
+                    style={{ "--card-order": i % 5 } as React.CSSProperties}
                   >
-                    <span className="eyebrow">
-                      {p.id === "ps5-24h"
-                        ? "SPECIAL OFFER"
-                        : p.featured?.toUpperCase() || duration(p.minutes)}
-                    </span>
-                    <h3>{p.name}</h3>
-                    {p.image && (
-                      <img
-                        className="plan-image"
-                        src={p.image}
-                        alt=""
-                        loading="lazy"
-                      />
-                    )}
-                    <strong>{money(planTotal(p))}</strong>
-                    {p.description && <p>{p.description}</p>}
-                    {p.id === "ps5-24h" && (
-                      <p>
-                        {p.active &&
-                        data.settings.overnight &&
-                        data.settings.ps5 &&
-                        !data.settings.paused
-                          ? "Overnight sessions enabled. Check live availability."
-                          : "Overnight sessions are currently unavailable."}{" "}
-                        <Link className="text-link" href="/policies#booking">
-                          Terms
-                        </Link>
-                      </p>
-                    )}
-                    <p>
-                      {duration(p.minutes)} · Solo session
-                      <br />
-                      {p.platform === "ps5"
-                        ? "DualSense controller · Age eligibility applies"
-                        : "Keyboard and mouse · One shared display"}
-                    </p>
-                    {typeof saving === "number" && saving > 0 && (
-                      <p className="accent">
-                        Save {money(saving)} vs hourly play
-                      </p>
-                    )}
-                    {p.active &&
-                    data.settings[p.platform as "ps5" | "pc"] &&
-                    !data.settings.paused &&
-                    (p.minutes < 1440 || data.settings.overnight) ? (
-                      <Link className="button" href={"/book?plan=" + p.id}>
-                        Select Plan <ArrowRight size={16} />
-                      </Link>
-                    ) : (
-                      <span>Unavailable</span>
-                    )}
+                    <div className="v2-price-art">
+                      {platform === "ps5" && i === 0 ? (
+                        <img
+                          src={art}
+                          alt=""
+                          width={414}
+                          height={231}
+                          fetchPriority="high"
+                        />
+                      ) : (
+                        <img
+                          {...getImageProps({
+                            src: art,
+                            alt: "",
+                            fill: true,
+                            unoptimized: art.startsWith("https:"),
+                            sizes:
+                              "(max-width: 540px) 92vw, (max-width: 940px) 46vw, 400px",
+                          }).props}
+                        />
+                      )}
+                      <div className="price-art-tags">
+                        <span>
+                          {platform === "ps5" ? "PS5" : "PC"} ·{" "}
+                          {duration(p.minutes)}
+                        </span>
+                        {(flagship || p.featured) && (
+                          <span className="package-highlight">
+                            {flagship ? "Flagship experience" : p.featured}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="v2-price-copy">
+                      <h3>{p.name}</h3>
+                      <div className="package-price">
+                        <strong>{money(price)}</strong>
+                        {p.minutes >= 60 && (
+                          <span>
+                            {money(Math.round((price * 60) / p.minutes))} / hr
+                          </span>
+                        )}
+                      </div>
+                      {p.description && <p>{p.description}</p>}
+                      <ul>
+                        <li>
+                          {platform === "ps5"
+                            ? "Private solo play · DualSense controller"
+                            : "Solo play · Keyboard and mouse"}
+                        </li>
+                        {flagship ? (
+                          <li>
+                            Overnight session ·{" "}
+                            <Link href="/policies#booking">Booking terms</Link>
+                          </li>
+                        ) : (
+                          <li>
+                            {platform === "ps5"
+                              ? "Age eligibility applies"
+                              : "One shared arena display"}
+                          </li>
+                        )}
+                      </ul>
+                      {saving > 0 && (
+                        <p className="package-savings">
+                          Save {money(saving)} compared with hourly play
+                        </p>
+                      )}
+                      <div className="package-actions">
+                        <StatusPill
+                          value={
+                            available ? "check availability" : "unavailable"
+                          }
+                        />
+                        {available && (
+                          <Link
+                            className="button"
+                            href={"/book?plan=" + p.id}
+                            aria-label={"Book " + p.name}
+                          >
+                            Book now <ArrowRight size={16} />
+                          </Link>
+                        )}
+                      </div>
+                    </div>
                   </article>
                 );
               })}
           </div>
         </div>
       ))}
-      <div className="panel custom">
-        <h3>Want more?</h3>
-        <p>
-          Ask about extra time, additional games, controllers or multiplayer.
-          Special requests are subject to availability and quotation.
-        </p>
-        <Link className="button secondary" href="/book?mode=custom">
-          Request Custom Package
-        </Link>
+      <div className="panel custom pricing-custom">
+        <div>
+          <h3>Build a custom session</h3>
+          <p>Ask about additional time, games or equipment.</p>
+          <Link className="button secondary" href="/book?mode=custom">
+            Request a quote
+          </Link>
+        </div>
+        <img
+          {...getImageProps({
+            src: "/packages/custom.webp",
+            alt: "",
+            width: 414,
+            height: 231,
+            sizes: "(max-width: 600px) 90vw, 414px",
+          }).props}
+        />
       </div>
     </section>
   );
@@ -289,6 +388,23 @@ export function EventSection({ data }: { data: Arena }) {
   );
 }
 export function Home({ data }: { data: Arena }) {
+  const defaultHero = data.settings.heroImage === "/hero.webp";
+  const mobileHero = getImageProps({
+    src: "/hero-mobile.webp",
+    width: 760,
+    height: 851,
+    alt: "",
+    sizes: "100vw",
+  }).props;
+  const desktopHero = getImageProps({
+    src: "/hero.webp",
+    width: 1600,
+    height: 900,
+    alt: "",
+    sizes: "100vw",
+    loading: "eager",
+    fetchPriority: "high",
+  }).props;
   const quickPlan = data.plans.find((p) => p.id === "quick");
   const schema = JSON.stringify({
     "@context": "https://schema.org",
@@ -306,17 +422,25 @@ export function Home({ data }: { data: Arena }) {
       />
       <section className="hero">
         <picture className="hero-art" aria-hidden="true">
-          {data.settings.heroImage === "/hero.webp" && (
-            <source media="(max-width: 760px)" srcSet="/hero-mobile.webp" />
+          {defaultHero && (
+            <source
+              media="(max-width: 760px)"
+              srcSet={mobileHero.srcSet}
+              sizes="100vw"
+            />
           )}
-          <img
-            src={data.settings.heroImage}
-            width={1600}
-            height={900}
-            alt=""
-            fetchPriority="high"
-            decoding="async"
-          />
+          {defaultHero ? (
+            <img {...desktopHero} />
+          ) : (
+            <img
+              src={data.settings.heroImage}
+              width={1600}
+              height={900}
+              alt=""
+              fetchPriority="high"
+              decoding="async"
+            />
+          )}
         </picture>
         <div className="wrap hero-inner">
           <div className="hero-copy">
@@ -327,11 +451,9 @@ export function Home({ data }: { data: Arena }) {
               {data.settings.headline ===
               "THE NEXT LEVEL OF GAMING STARTS HERE." ? (
                 <>
-                  THE NEXT LEVEL
-                  <br />
-                  OF GAMING
-                  <br />
-                  <em>STARTS HERE.</em>
+                  <span className="hero-line">THE NEXT LEVEL</span>
+                  <span className="hero-line">OF GAMING</span>
+                  <em className="hero-line">STARTS HERE.</em>
                 </>
               ) : (
                 data.settings.headline

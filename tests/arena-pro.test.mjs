@@ -526,15 +526,23 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       "whatsapp",
     ]);
     assert.deepEqual((await claimDelivery()).rows, []);
-    const scanTimed = async (redeem, override, admin) =>
+    const scanTimed = async (
+      redeem,
+      override,
+      admin,
+      note = "Guest arrived early",
+    ) =>
       (
-        await first("select arena_ticket_scan('DELIVERY',$1,$2,$3) as result", [
-          redeem,
-          override,
-          admin,
-        ])
+        await first(
+          "select arena_ticket_scan('DELIVERY',$1,$2,$3,$4) as result",
+          [redeem, override, admin, note],
+        )
       ).result;
     assert.equal((await scanTimed(false, null, actor)).reason, "too_early");
+    assert.equal(
+      (await scanTimed(true, "too_early", actor, " ")).state,
+      "outside_window",
+    );
     assert.equal(
       (await scanTimed(true, "too_late", actor)).state,
       "outside_window",
@@ -560,7 +568,7 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
           [actor],
         )
       ).action,
-      "override ticket window: too_early",
+      "override ticket window: too_early · Guest arrived early",
     );
     await q("select arena_live_action($1,'complete',null,null,'')", [
       delivery.id,
@@ -580,15 +588,69 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
     ).code;
     const lateScan = async (redeem, override) =>
       (
-        await first("select arena_ticket_scan($1,$2,$3,$4) as result", [
+        await first("select arena_ticket_scan($1,$2,$3,$4,$5) as result", [
           lateCode,
           redeem,
           override,
           actor,
+          "Guest arrived late",
         ])
       ).result;
     assert.equal((await lateScan(false, null)).reason, "too_late");
+    await q(
+      "update gaming_tickets set expires_at=now()-interval '1 second' where booking_id=$1",
+      [providerExpired.id],
+    );
+    assert.equal((await lateScan(true, "too_late")).state, "expired");
+    await q(
+      "update gaming_tickets set expires_at=now()+interval '1 hour' where booking_id=$1",
+      [providerExpired.id],
+    );
     assert.equal((await lateScan(true, "too_late")).state, "activated");
+    const cancel = await book(
+      "quick",
+      clock("22:00", next),
+      "cancel-bulk",
+      4900,
+    );
+    await assert.rejects(
+      q("select arena_cancel_unpaid_bookings(array[$1,$2]::uuid[],$3)", [
+        cancel.id,
+        paid.id,
+        actor,
+      ]),
+      /pending unpaid/,
+    );
+    assert.equal(
+      (await first("select status from bookings where id=$1", [cancel.id]))
+        .status,
+      "pending",
+    );
+    assert.equal(
+      (
+        await first(
+          "select arena_cancel_unpaid_bookings(array[$1]::uuid[],$2) as changed",
+          [cancel.id, actor],
+        )
+      ).changed,
+      1,
+    );
+    assert.equal((await slot("quick", "22:00", next)).state, "available");
+    const siteBefore = (
+      await first("select value from website_settings where id=1")
+    ).value;
+    await assert.rejects(
+      q("select arena_update_contact_phone('invalid')"),
+      /Invalid public contact/,
+    );
+    await q("select arena_update_contact_phone('+919226462473')");
+    const siteAfter = (
+      await first("select value from website_settings where id=1")
+    ).value;
+    assert.deepEqual(siteAfter, {
+      ...siteBefore,
+      settings: { ...siteBefore.settings, contactPhone: "+919226462473" },
+    });
     await db.exec("set role anon");
     await assert.rejects(q("select * from ticket_deliveries"), {
       code: "42501",

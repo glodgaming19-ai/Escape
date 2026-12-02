@@ -1,4 +1,5 @@
 "use client";
+import { StatusPill } from "./status-pill";
 import { useState } from "react";
 import { offers } from "../lib/content";
 type Banner = (typeof offers)[number] & {
@@ -124,6 +125,9 @@ export function OfferEditor({ initial, upload, busy, save }: Props) {
       )}
       {row && (
         <>
+          <p>
+            <StatusPill value={row.active ? "active" : "inactive"} />
+          </p>
           {fields.map(([key, label]) => (
             <label key={key}>
               {label}

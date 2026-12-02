@@ -10,16 +10,15 @@ import {
   Gamepad2,
   Instagram,
   MapPin,
+  Phone,
   Menu,
   Monitor,
   Pause,
   Play,
   X,
-  Volume2,
-  VolumeX,
 } from "lucide-react";
-import { offers, settings } from "../lib/content";
-import { playArenaSound, soundEnabled } from "../lib/arena-sound";
+import { contactPhoneLabel, offers, settings } from "../lib/content";
+import { ArenaAudio } from "./arena-audio";
 export const links = [
   ["Home", "/"],
   ["Gaming", "/gaming"],
@@ -45,8 +44,7 @@ export function Brand() {
 export function Header() {
   const current = usePathname();
   const [open, set] = useState(false);
-  const [sound, setSound] = useState(false);
-  useEffect(() => setSound(soundEnabled()), []);
+
   return (
     <header>
       <div className="wrap nav">
@@ -71,22 +69,7 @@ export function Header() {
             </Link>
           ))}
         </nav>
-        <button
-          className="icon sound-toggle"
-          type="button"
-          aria-pressed={sound}
-          aria-label={sound ? "Mute payment sounds" : "Unmute payment sounds"}
-          title={sound ? "Mute payment sounds" : "Unmute payment sounds"}
-          onClick={() => {
-            try {
-              localStorage.setItem("escape-sound", sound ? "off" : "on");
-              setSound(!sound);
-              if (!sound) playArenaSound();
-            } catch {}
-          }}
-        >
-          {sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
-        </button>
+        <ArenaAudio />
         <Link
           className="button nav-book"
           href="/book"
@@ -100,7 +83,7 @@ export function Header() {
 }
 export function MobileBookLink() {
   const path = usePathname();
-  return ["/book", "/track", "/pay-extension"].includes(path) ? null : (
+  return ["/book", "/track", "/pay-extension", "/pricing"].includes(path) ? null : (
     <Link className="button mobile-sticky" href="/book">
       <CalendarDays size={16} /> Book Now
     </Link>
@@ -130,6 +113,9 @@ export function Footer({ config }: { config: typeof settings }) {
           <p>
             <MapPin size={15} /> {config.location}
           </p>
+          <a href={"tel:" + config.contactPhone}>
+            <Phone size={15} /> Call {contactPhoneLabel(config.contactPhone)}
+          </a>
           <a href={config.instagram}>
             <Instagram size={15} /> @itz._gg_
           </a>
@@ -307,9 +293,9 @@ export function PlatformCards() {
     <div className="platform-grid">
       <article className="platform-card ps5">
         <img
-          src="/hero-mobile.webp"
-          width={760}
-          height={851}
+          src="/packages/platform-ps5.webp"
+          width={414}
+          height={231}
           alt=""
           loading="lazy"
           decoding="async"
@@ -325,9 +311,9 @@ export function PlatformCards() {
       </article>
       <article className="platform-card pc">
         <img
-          src="/pc.webp"
-          width={768}
-          height={341}
+          src="/packages/platform-pc.webp"
+          width={414}
+          height={231}
           alt=""
           loading="lazy"
           decoding="async"

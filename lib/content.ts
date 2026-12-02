@@ -105,7 +105,11 @@ export const plans: Plan[] = [
     active: true,
   },
 ];
+export function contactPhoneLabel(value: string) {
+  return value.replace(/^(\+91)(\d{5})(\d{5})$/, "$1 $2 $3");
+}
 export const settings = {
+  contactPhone: "+919226462473",
   start: "2026-12-21",
   end: "2026-12-27",
   open: 600,

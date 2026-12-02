@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Camera, QrCode } from "lucide-react";
+import { playArenaSound } from "../lib/arena-sound";
 import { StatusPill } from "./status-pill";
 import { duration, ist } from "../lib/content";
 
@@ -20,7 +21,6 @@ const states: Record<string, string> = {
 const reasons = {
   too_early: "The scheduled start time has not arrived.",
   too_late: "The scheduled session has ended.",
-  ticket_expired: "The ticket validity period has ended.",
 };
 type TicketResult = {
   state: string;
@@ -32,6 +32,8 @@ type TicketResult = {
   minutes?: number;
   starts_at?: string;
   ends_at?: string;
+  checked_in_at?: string;
+  session_end?: string;
 };
 export function BarcodeScanner({ activate }: { activate: () => void }) {
   const [code, setCode] = useState("");
@@ -39,6 +41,8 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
   const [active, setActive] = useState(false);
   const [automatic, setAutomatic] = useState(false);
   const [lastScan, setLastScan] = useState("");
+  const [reason, setReason] = useState("");
+  const overrideDialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const video = useRef<HTMLVideoElement>(null);
@@ -53,6 +57,7 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
     input: string,
     redeem: boolean,
     override?: keyof typeof reasons,
+    overrideReason?: string,
   ) {
     setBusy(true);
     setError("");
@@ -67,11 +72,15 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
           code: input,
           redeem,
           override,
+          overrideReason,
         }),
       });
       const next = await response.json();
       if (!response.ok) throw Error(next.error);
       setResult(next);
+      if (["valid", "activated"].includes(next.state))
+        playArenaSound("success");
+      else if (next.state !== "outside_window") playArenaSound("attention");
       if (next.state === "activated") activate();
     } catch (e) {
       setError((e as Error).message);
@@ -118,13 +127,10 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
         Scan the customer’s barcode or QR, or enter their booking reference. USB
         scanners can type directly into the reference field.
       </p>
-      <video
-        ref={video}
-        className="scanner-video"
-        hidden={!active}
-        muted
-        playsInline
-      />
+      <div className="scan-camera" hidden={!active}>
+        <video ref={video} className="scanner-video" muted playsInline />
+        <span className="scan-sweep" aria-hidden="true" />
+      </div>
       <div className="actions">
         <button
           className="button secondary"
@@ -195,24 +201,79 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
               {ist(result.starts_at)} – {ist(result.ends_at!)} IST
             </p>
           )}
+          {result.checked_in_at && (
+            <p>
+              Checked in {ist(result.checked_in_at)} IST
+              {result.session_end &&
+                " · Session ends " + ist(result.session_end) + " IST"}
+            </p>
+          )}
           {result.state === "outside_window" && result.reason && (
             <button
               className="button secondary"
               type="button"
               disabled={busy}
               onClick={() => {
-                if (
-                  window.confirm(
-                    "This booking is outside its scheduled time. Are you sure you want to continue?",
-                  )
-                ) {
-                  void check(lastScan, true, result.reason);
-                }
+                setReason("");
+                overrideDialog.current?.showModal();
               }}
             >
-              Override and Start Session
+              Review time override
             </button>
           )}
+          <dialog className="scanner-override" ref={overrideDialog}>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                overrideDialog.current?.close();
+                void check(lastScan, true, result.reason, reason);
+              }}
+            >
+              <h3>Check in outside the booking window?</h3>
+              <p>{result.reason && reasons[result.reason]}</p>
+              {result.starts_at && result.ends_at && (
+                <p>
+                  Scheduled {ist(result.starts_at)} to {ist(result.ends_at)}{" "}
+                  IST.
+                  {(() => {
+                    const difference =
+                      result.reason === "too_early"
+                        ? Date.parse(result.starts_at) - Date.now()
+                        : Date.now() - Date.parse(result.ends_at);
+                    return difference > 0
+                      ? " About " +
+                          Math.ceil(difference / 60000) +
+                          (result.reason === "too_early"
+                            ? " minutes early."
+                            : " minutes late.")
+                      : "";
+                  })()}
+                </p>
+              )}
+              <label>
+                Reason for override
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={240}
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </label>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => overrideDialog.current?.close()}
+                >
+                  Keep schedule
+                </button>
+                <button className="button" disabled={reason.trim().length < 5}>
+                  Confirm check-in
+                </button>
+              </div>
+            </form>
+          </dialog>
           {result.state === "valid" && (
             <button
               className="button"

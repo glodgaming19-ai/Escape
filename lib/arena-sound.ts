@@ -1,4 +1,5 @@
 let context: AudioContext | undefined;
+let lastCue = 0;
 
 export function soundEnabled() {
   try {
@@ -11,8 +12,12 @@ export function soundEnabled() {
   }
 }
 
-export function playArenaSound(tone: "success" | "attention" = "success") {
-  if (!soundEnabled() || !window.AudioContext) return;
+export function playArenaSound(
+  tone: "success" | "attention" | "tap" | "ticket" = "success",
+) {
+  if (!soundEnabled() || !window.AudioContext || Date.now() - lastCue < 360)
+    return;
+  lastCue = Date.now();
   try {
     context ??= new AudioContext();
     const audio = context;
@@ -20,7 +25,13 @@ export function playArenaSound(tone: "success" | "attention" = "success") {
       .resume()
       .then(() => {
         const frequencies =
-          tone === "success" ? [523.25, 659.25, 783.99] : [392, 330];
+          tone === "success"
+            ? [523.25, 659.25, 783.99]
+            : tone === "ticket"
+              ? [659.25, 987.77]
+              : tone === "tap"
+                ? [392]
+                : [392, 330];
         frequencies.forEach((frequency, index) => {
           const oscillator = audio.createOscillator();
           const volume = audio.createGain();

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { playArenaSound } from "../lib/arena-sound";
 import { Bell } from "lucide-react";
 type Notice = {
   id: number;
@@ -46,6 +47,7 @@ export function BrowserAlerts({
         });
       } catch {}
     }
+    if (!sound) playArenaSound("attention");
     if (sound && audio.current && audio.current.state === "running") {
       const tone = audio.current.createOscillator();
       const volume = audio.current.createGain();

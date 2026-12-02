@@ -95,3 +95,13 @@ The ticket and invoice are always available through the private link for confirm
 - Email needs `RESEND_API_KEY` and `TICKET_EMAIL_FROM`. Verify the sender domain with Resend first.
 - WhatsApp needs `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TICKET_TEMPLATE`, and optionally `WHATSAPP_TICKET_LANGUAGE` (default `en`). Approve a WhatsApp Business utility template with one text parameter for the private URL. Select a language supported by that template.
 - The webhook and customer verification can dispatch delivery after successful payment. The existing authenticated `/api/maintenance` schedule handles retries. Without a configured channel, customers can download the invoice, copy the ticket link or use the optional WhatsApp share link.
+
+## V2 admin recovery and front desk
+
+Dashboard reads are isolated by dataset. If the checkout experience migration is pending, the dashboard can still show core bookings and packages. The compatibility notice names the migration needed for archive and delivery fields. A successful login followed by a dashboard read failure is logged by operation and a sanitized database error code.
+
+Apply `20261202010000_admin_front_desk.sql` after `20261202000000_checkout_experience.sql`. The front desk migration adds an audited reason for early or late check-ins and bulk cancellation for pending unpaid bookings without payment records. An expired ticket must be reissued through the approved staff workflow. Redeemed, refunded and cancelled tickets retain their protections.
+
+**Website Management → Business contact** updates the shared click-to-call number. The original package artwork and soundtrack are local assets. Music is off on a fresh page, loads after a deliberate playback action, and continues across client navigation. Its volume and effect preferences are saved on the device.
+
+No new deployment variables are required for this release. Existing Supabase, FamGateway and optional ticket delivery settings remain in use.

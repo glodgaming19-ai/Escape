@@ -1,6 +1,8 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { playArenaSound } from "../lib/arena-sound";
+import { StatusPill } from "./status-pill";
 import { CheckoutCard, type CheckoutDetails } from "./checkout-card";
 import {
   ArrowRight,
@@ -176,9 +178,15 @@ function Summary({ b }: { b: Receipt }) {
       <dt>Total</dt>
       <dd>{money(b.total)}</dd>
       <dt>Booking status</dt>
-      <dd>{b.status === "pending" ? "Pending confirmation" : b.status}</dd>
+      <dd>
+        <StatusPill
+          value={b.status === "pending" ? "pending confirmation" : b.status}
+        />
+      </dd>
       <dt>Payment</dt>
-      <dd>{b.payment}</dd>
+      <dd>
+        <StatusPill value={b.payment} />
+      </dd>
     </dl>
   );
 }
@@ -219,7 +227,10 @@ export function Booking({
   const successHeading = useRef<HTMLHeadingElement>(null);
   const confirmed = receipt?.booking.payment === "received";
   useEffect(() => {
-    if (confirmed) successHeading.current?.focus();
+    if (confirmed) {
+      successHeading.current?.focus();
+      playArenaSound("success");
+    }
   }, [confirmed]);
   const [customer, setCustomer] = useState({
     name: "",
@@ -368,6 +379,7 @@ export function Booking({
   }
   async function submit() {
     if (!slot || !selected || loading) return;
+    playArenaSound("tap");
     setLoading(true);
     setError("");
     try {
@@ -1001,7 +1013,9 @@ export function Tracking() {
     setResult(undefined);
     try {
       const ref = k.trim().split("#").at(-1) ?? "";
-      setResult(await send({ action: "track", key: ref }));
+      const tracked = await send({ action: "track", key: ref });
+      setResult(tracked);
+      if (tracked.ticket?.state === "available") playArenaSound("ticket");
       setActiveKey(ref);
     } catch (e) {
       setError((e as Error).message);
@@ -1059,7 +1073,7 @@ export function Tracking() {
                 <p>Invoice {result.ticket.invoice}</p>
                 <p>
                   Valid until {ist(result.ticket.expires)} IST ·{" "}
-                  {result.ticket.state}
+                  <StatusPill value={result.ticket.state} />
                 </p>
                 {result.ticket.state === "available" && (
                   <p>

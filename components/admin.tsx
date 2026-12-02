@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { AdminDrawer } from "./admin-drawer";
+import { BookingRecord } from "./booking-record";
+import { ArenaAudio } from "./arena-audio";
 import { StatusPill } from "./status-pill";
 import {
   Activity,
@@ -184,6 +186,63 @@ type Data = {
   }[];
   site: { value: Site };
 };
+const datasetLabels: Record<string, string> = {
+  bookings: "Bookings",
+  tickets: "Tickets",
+  gateway: "Gateway orders",
+  coupons: "Promo codes",
+  reservations: "Arena calendar",
+  packages: "Packages",
+  customers: "Customers",
+  expenses: "Expenses",
+  payments: "Payment ledger",
+  inbox: "Custom requests",
+  notifications: "Notifications",
+  audit: "Audit logs",
+  entries: "Lucky draw entries",
+  draws: "Draws",
+  site: "Website settings",
+};
+const tabSources: Record<string, string[]> = {
+  Bookings: ["bookings", "packages"],
+  "Booking Calendar": ["reservations", "bookings", "packages"],
+  "Live Sessions": ["bookings"],
+  Customers: ["customers"],
+  Payments: ["payments", "gateway", "bookings"],
+  "Gaming Packages": ["packages"],
+  Expenses: ["expenses"],
+  Availability: ["site"],
+  "Offers and Banners": ["site"],
+  "Promo Codes": ["coupons", "packages"],
+  Events: ["site"],
+  Giveaway: ["site", "entries", "draws"],
+  "Custom Requests": ["inbox"],
+  Notifications: ["notifications"],
+  "Website Management": ["site"],
+  "Audit Logs": ["audit"],
+};
+type DashboardResponse = Partial<Data> & {
+  unavailable: string[];
+  compatibility: string[];
+};
+
+function dashboardData(
+  previous: Data | undefined,
+  incoming: DashboardResponse,
+): Data {
+  const lists = Object.fromEntries(
+    Object.keys(datasetLabels)
+      .filter((key) => key !== "site")
+      .map((key) => [key, []]),
+  );
+  const {
+    unavailable: _unavailable,
+    compatibility: _compatibility,
+    ...values
+  } = incoming;
+  return { ...lists, site: { value: {} }, ...previous, ...values } as Data;
+}
+
 const tabs = [
   ["Overview", LayoutDashboard],
   ["Bookings", ClipboardList],
@@ -206,6 +265,36 @@ const tabs = [
   ["Settings", Settings],
   ["Audit Logs", ClipboardList],
 ] as const;
+const navigationGroups = [
+  ["Overview", ["Overview", "Revenue and Analytics"]],
+  [
+    "Arena management",
+    [
+      "Bookings",
+      "Booking Calendar",
+      "Live Sessions",
+      "Barcode Scanner",
+      "Availability",
+    ],
+  ],
+  [
+    "Business management",
+    ["Customers", "Payments", "Expenses", "Gaming Packages"],
+  ],
+  [
+    "Marketing",
+    [
+      "Offers and Banners",
+      "Promo Codes",
+      "Events",
+      "Giveaway",
+      "Website Management",
+      "Custom Requests",
+    ],
+  ],
+  ["System", ["Notifications", "Settings", "Audit Logs"]],
+] as const;
+const tabIcons = new Map<string, (typeof tabs)[number][1]>(tabs);
 const navName: Record<string, string> = {
   Overview: "Dashboard Overview",
   "Live Sessions": "Live Gaming Sessions",
@@ -319,6 +408,9 @@ export function Dashboard({
 }) {
   const router = useRouter();
   const [shareLink, setShareLink] = useState("");
+  const [unavailable, setUnavailable] = useState<string[]>([]);
+  const [compatible, setCompatible] = useState<string[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState("Overview"),
     [collapsed, collapse] = useState(false),
     [data, setData] = useState<Data>(),
@@ -339,6 +431,44 @@ export function Dashboard({
     [editPlan, setPlan] = useState<Plan>(),
     [manual, setManual] = useState(""),
     [upload, setUpload] = useState("");
+  const [folded, setFolded] = useState<string[]>([]);
+  const [mobileMenu, setMobileMenu] = useState(false);
+  useEffect(() => {
+    try {
+      collapse(localStorage.getItem("escape-admin-compact") === "true");
+      const saved = JSON.parse(
+        localStorage.getItem("escape-admin-groups") ?? "[]",
+      );
+      if (Array.isArray(saved))
+        setFolded(saved.filter((x) => typeof x === "string"));
+    } catch {}
+  }, []);
+  useEffect(() => {
+    if (!mobileMenu) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileMenu(false);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [mobileMenu]);
+  function toggleGroup(group: string) {
+    const next = folded.includes(group)
+      ? folded.filter((value) => value !== group)
+      : [...folded, group];
+    setFolded(next);
+    try {
+      localStorage.setItem("escape-admin-groups", JSON.stringify(next));
+    } catch {}
+  }
+  function toggleNavigation() {
+    if (matchMedia("(max-width: 760px)").matches) setMobileMenu(!mobileMenu);
+    else {
+      collapse(!collapsed);
+      try {
+        localStorage.setItem("escape-admin-compact", String(!collapsed));
+      } catch {}
+    }
+  }
   useEffect(() => {
     setBookingPage(0);
     setSelectedRows([]);
@@ -346,8 +476,26 @@ export function Dashboard({
   async function load() {
     const res = await fetch("/api/admin", { cache: "no-store" });
     const v = await res.json();
-    if (!res.ok) throw Error(v.error);
-    setData(v);
+    if (!res.ok)
+      throw Error(
+        res.status === 401
+          ? "Your admin session expired. Sign in again."
+          : "Could not connect to the admin service. Try again.",
+      );
+    setData((previous) => dashboardData(previous, v));
+    setUnavailable(v.unavailable ?? []);
+    setCompatible(v.compatibility ?? []);
+  }
+  async function retry() {
+    setRefreshing(true);
+    setErr("");
+    try {
+      await load();
+    } catch (error) {
+      setErr((error as Error).message);
+    } finally {
+      setRefreshing(false);
+    }
   }
   useEffect(() => {
     if (!signedIn) return;
@@ -495,11 +643,53 @@ export function Dashboard({
     ...(data?.payments ?? []).map((entry) => entry.booking_id),
   ]);
   const canArchive = (booking: Booking) =>
+    !compatible.includes("bookingArchive") &&
+    !unavailable.some((key) => key === "gateway" || key === "payments") &&
     !booking.archived_at &&
     booking.payment === "unpaid" &&
     archivableStatuses.has(booking.status) &&
     booking.upi_state !== "submitted" &&
     !paymentRestricted.has(booking.id);
+  const gatewayLinked = new Set(
+    (data?.gateway ?? []).map((order) => order.booking_id),
+  );
+  const canBulkCancel = (b: Booking) =>
+    !compatible.includes("bookingArchive") &&
+    !unavailable.includes("gateway") &&
+    !unavailable.includes("payments") &&
+    !b.archived_at &&
+    b.payment === "unpaid" &&
+    ["pending", "under review"].includes(b.status) &&
+    b.upi_state !== "submitted" &&
+    !gatewayLinked.has(b.id) &&
+    !paymentRestricted.has(b.id);
+  const selection = visible.filter((b) => selectedRows.includes(b.id));
+  const canCancelSelection =
+    selection.length > 0 && selection.every(canBulkCancel);
+  const canArchiveSelection =
+    selection.length > 0 &&
+    selection.every((b) =>
+      bookingScope === "archived" ? b.archived_at : canArchive(b),
+    );
+  async function cancelSelection() {
+    if (
+      !window.confirm(
+        "Cancel " +
+          selection.length +
+          " selected unpaid bookings and release their slots?",
+      )
+    )
+      return;
+    const result = await request({
+      action: "cancel unpaid bookings",
+      ids: selection.map((b) => b.id),
+      confirmed: true,
+    });
+    if (result) {
+      setSelectedRows([]);
+      setNotice("Selected bookings cancelled.");
+    }
+  }
   async function archive(ids: string[], shouldArchive: boolean) {
     if (
       !window.confirm(
@@ -568,7 +758,7 @@ export function Dashboard({
     const [start, end] = r.period.slice(1, -1).replaceAll('"', "").split(",");
     return { ...r, start, end };
   });
-  const config = site.settings ?? settings;
+  const config = { ...settings, ...site.settings };
   const overrides = (
     config as typeof settings & {
       overrides?: Record<string, { open: number; close: number }>;
@@ -698,6 +888,7 @@ export function Dashboard({
   const current = bookings.find((b) => b.id === selected?.id);
   function go(s: string) {
     setTab(s);
+    setMobileMenu(false);
     setSelected(undefined);
     setErr("");
     setNotice("");
@@ -788,22 +979,76 @@ export function Dashboard({
       return acc;
     }, {}),
   );
+  const missingHere = unavailable.filter((key) =>
+    tabSources[tab]?.includes(key),
+  );
   return (
-    <main className={"admin-shell " + (collapsed ? "collapsed" : "")}>
-      <aside>
-        <Brand />
-        <nav>
-          {tabs.map(([t, Icon]) => (
-            <button
-              key={t}
-              aria-current={tab === t ? "page" : undefined}
-              onClick={() => go(t)}
-              aria-label={navName[t] || t}
-            >
-              <Icon size={18} />
-              <span>{navName[t] || t}</span>
-            </button>
-          ))}
+    <main
+      className={
+        "admin-shell " +
+        (collapsed ? "collapsed " : "") +
+        (mobileMenu ? "nav-open" : "")
+      }
+    >
+      {mobileMenu && (
+        <button
+          type="button"
+          className="admin-nav-backdrop"
+          aria-label="Close navigation"
+          onClick={() => setMobileMenu(false)}
+        />
+      )}
+      <aside id="admin-navigation">
+        <div className="admin-brand">
+          <Brand />
+          <div>
+            <strong>Escape</strong>
+            <small>Arena operations</small>
+          </div>
+        </div>
+        <nav aria-label="Arena workspaces">
+          {navigationGroups.map(([group, names]) => {
+            const isOpen =
+              (collapsed && !mobileMenu) || !folded.includes(group);
+            return (
+              <div className="admin-nav-group" key={group}>
+                <button
+                  type="button"
+                  className="admin-group-heading"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleGroup(group)}
+                >
+                  {group}
+                  <span aria-hidden="true">{isOpen ? "−" : "+"}</span>
+                </button>
+                {isOpen &&
+                  names.map((t) => {
+                    const Icon = tabIcons.get(t)!;
+                    const label = navName[t] || t;
+                    const unread =
+                      t === "Notifications"
+                        ? data?.notifications.filter((n) => !n.read).length
+                        : undefined;
+                    return (
+                      <button
+                        key={t}
+                        className="admin-nav-item"
+                        aria-current={tab === t ? "page" : undefined}
+                        onClick={() => go(t)}
+                        aria-label={label}
+                        title={label}
+                      >
+                        <Icon size={18} />
+                        <span>{label}</span>
+                        {Boolean(unread) && (
+                          <small className="nav-counter">{unread}</small>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            );
+          })}
         </nav>
       </aside>
       <div className="admin-main">
@@ -811,11 +1056,13 @@ export function Dashboard({
           <button
             className="icon"
             aria-label="Toggle navigation"
-            onClick={() => collapse(!collapsed)}
+            aria-controls="admin-navigation"
+            onClick={toggleNavigation}
           >
             <Menu />
           </button>
-          <strong>Arena administration</strong>
+          <strong>Operations centre</strong>
+          <ArenaAudio music={false} />
           <button
             className="icon"
             aria-label="Notifications"
@@ -862,6 +1109,43 @@ export function Dashboard({
               {notice}
             </p>
           )}
+          {data && Boolean(unavailable.length || compatible.length) && (
+            <section className="panel admin-data-warning" role="status">
+              <div>
+                <strong>
+                  {missingHere.length
+                    ? "Some data for this page is unavailable"
+                    : "Dashboard is running with limited data"}
+                </strong>
+                {unavailable.length > 0 && (
+                  <p>
+                    {unavailable
+                      .map((key) => datasetLabels[key] ?? key)
+                      .join(", ")}
+                  </p>
+                )}
+                {compatible.includes("bookingArchive") && (
+                  <p>
+                    Apply the checkout experience migration to enable booking
+                    archives and delivery preferences.
+                  </p>
+                )}
+                {compatible.includes("gatewayAmounts") && (
+                  <p>
+                    Apply the FamGateway TTL and amounts migration to see
+                    verified UPI amounts.
+                  </p>
+                )}
+              </div>
+              <button
+                className="button secondary"
+                disabled={refreshing}
+                onClick={() => void retry()}
+              >
+                {refreshing ? "Retrying…" : "Retry unavailable data"}
+              </button>
+            </section>
+          )}
           {!data ? (
             err ? (
               <button
@@ -881,6 +1165,14 @@ export function Dashboard({
                 <i />
               </div>
             )
+          ) : missingHere.length ? (
+            <div className="panel admin-empty">
+              <h2>This workspace needs a data refresh</h2>
+              <p>
+                Other workspaces are ready. Retry the unavailable data to
+                continue here.
+              </p>
+            </div>
           ) : (
             <>
               {tab === "Settings" && (
@@ -918,6 +1210,11 @@ export function Dashboard({
                 <AdminOverview
                   bookings={bookings}
                   payments={data.payments}
+                  expenses={expenses}
+                  capacity={available}
+                  reserved={reserved}
+                  unavailable={unavailable}
+                  gatewayConfigured={data.paymentGateway.configured}
                   audit={data.audit}
                   freeMinutes={available - reserved}
                   slots={remainingSlots}
@@ -1398,7 +1695,7 @@ export function Dashboard({
                       <span>{selectedRows.length} selected</span>
                       <button
                         className="button secondary"
-                        disabled={busy}
+                        disabled={busy || !canArchiveSelection}
                         onClick={() =>
                           void archive(
                             selectedRows,
@@ -1410,6 +1707,15 @@ export function Dashboard({
                           ? "Restore selected"
                           : "Archive selected"}
                       </button>
+                      {canCancelSelection && (
+                        <button
+                          className="button secondary"
+                          disabled={busy}
+                          onClick={() => void cancelSelection()}
+                        >
+                          Cancel selected
+                        </button>
+                      )}
                       <button
                         className="text-link"
                         onClick={() => setSelectedRows([])}
@@ -1455,6 +1761,7 @@ export function Dashboard({
                               {tab === "Bookings" && (
                                 <td>
                                   {(canArchive(b) ||
+                                    canBulkCancel(b) ||
                                     Boolean(b.archived_at)) && (
                                     <input
                                       type="checkbox"
@@ -1848,6 +2155,12 @@ export function Dashboard({
                       Save Notes
                     </button>
                   </form>
+                  <BookingRecord
+                    key={current.id}
+                    id={current.id}
+                    revision={current.status + current.payment + notice}
+                    transaction={current.upi_reference}
+                  />
                 </AdminDrawer>
               )}
               {tab === "Customers" && (
@@ -2404,7 +2717,7 @@ export function Dashboard({
                   </button>
                   {data.notifications.map((n) => (
                     <p key={n.id}>
-                      {!n.read && "● "}
+                      <StatusPill value={n.read ? "read" : "unread"} />{" "}
                       {n.message} · {ist(n.created_at)}
                     </p>
                   ))}
@@ -2667,6 +2980,36 @@ export function Dashboard({
                     </form>
                   )}
                 </>
+              )}
+              {tab === "Website Management" && (
+                <form
+                  className="panel"
+                  key={config.contactPhone}
+                  onSubmit={form(async (fields) => {
+                    await request({
+                      action: "business contact",
+                      phone: String(fields.get("contactPhone")).replace(
+                        /[\s()-]/g,
+                        "",
+                      ),
+                    });
+                  })}
+                >
+                  <h3>Business contact</h3>
+                  <label>
+                    Public phone number
+                    <input
+                      name="contactPhone"
+                      type="tel"
+                      defaultValue={config.contactPhone}
+                      required
+                      pattern="\+91[6-9][0-9 ]{9,13}"
+                    />
+                  </label>
+                  <button className="button" disabled={busy}>
+                    Save phone number
+                  </button>
+                </form>
               )}
               {tab === "Giveaway" && (
                 <>

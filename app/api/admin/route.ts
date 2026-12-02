@@ -1,3 +1,4 @@
+import { revalidateTag } from "next/cache";
 import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -17,8 +18,14 @@ import { initializeGatewayCheckout } from "../../../lib/checkout";
 import { orderId } from "../../../lib/famgateway-protocol";
 import { pushPublicKey, trustedPushEndpoint } from "../../../lib/alerts";
 import { allowedOrigin } from "../../../lib/request-origin";
+import { invoicePdf, ticketBarcode } from "../../../lib/tickets";
 import { ticketScanCode } from "../../../lib/ticket-barcode";
 import { dispatchTicketDeliveries } from "../../../lib/ticket-delivery";
+import {
+  isSchemaError,
+  logAdminRead,
+  readAdminDatasets,
+} from "../../../lib/admin-data";
 export const dynamic = "force-dynamic";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -53,6 +60,10 @@ const toggles = z
       .string()
       .regex(/^https:\/\/(www\.)?instagram\.com\/[a-zA-Z0-9_./]+$/),
     location: text(300),
+    contactPhone: z
+      .string()
+      .regex(/^\+91[6-9]\d{9}$/)
+      .optional(),
     headline: text(120),
     announcement: text(150),
     overrides: z
@@ -148,29 +159,155 @@ const siteSchema = z.object({
     )
     .optional(),
 });
-export async function GET() {
+const bookingFields =
+  "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at";
+const gatewayFields =
+  "order_id,booking_id,amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose";
+
+export async function GET(req: NextRequest) {
   const user = await admin();
   if (!user) return fail("Sign in required.", 401);
   const client = db();
-  await client.rpc("arena_session_tick");
-  await client.rpc("arena_expire_extensions");
+  const requestedBooking = req.nextUrl.searchParams.get("booking");
+  if (requestedBooking) {
+    const parsed = uuid.safeParse(requestedBooking);
+    if (!parsed.success) return fail("Invalid booking reference.", 400);
+    const id = parsed.data;
+    const { data: booking, error } = await client
+      .from("bookings")
+      .select(bookingFields)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) {
+      logAdminRead("booking detail", error.code);
+      return fail("Could not read booking details.", 503);
+    }
+    if (!booking) return fail("Booking not found.", 404);
+    const document = req.nextUrl.searchParams.get("document");
+    if (document === "invoice" || document === "ticket") {
+      const { data: ticket, error: ticketError } = await client
+        .from("gaming_tickets")
+        .select("invoice_number,code,issued_at,expires_at,redeemed_at")
+        .eq("booking_id", id)
+        .maybeSingle();
+      if (ticketError) {
+        logAdminRead("booking ticket", ticketError.code);
+        return fail("Ticket data is temporarily unavailable.", 503);
+      }
+      if (!ticket || !["received", "refunded"].includes(booking.payment))
+        return fail("An invoice is available after payment is verified.", 404);
+      if (document === "ticket") {
+        if (
+          ticket.redeemed_at ||
+          Date.parse(ticket.expires_at) <= Date.now() ||
+          booking.payment !== "received" ||
+          ["cancelled", "rejected", "expired", "no-show"].includes(
+            booking.status,
+          )
+        )
+          return fail("This ticket is no longer available for check-in.", 409);
+        return out({
+          barcode: await ticketBarcode(ticket.code),
+          expires: ticket.expires_at,
+        });
+      }
+      const orders = await client
+        .from("gateway_orders")
+        .select("amount,payable_amount")
+        .eq("booking_id", id)
+        .eq("state", "verified");
+      if (orders.error) {
+        logAdminRead("invoice payments", orders.error.code);
+        return fail("Invoice payments are temporarily unavailable.", 503);
+      }
+      const adjustment = (orders.data ?? []).reduce(
+        (sum, order) =>
+          sum + (order.payable_amount ?? order.amount) - order.amount,
+        0,
+      );
+      const pdf = await invoicePdf(booking, ticket, adjustment);
+      return new Response(new Uint8Array(pdf).buffer, {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition":
+            'attachment; filename="' + ticket.invoice_number + '.pdf"',
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    const { datasets, unavailable } = await readAdminDatasets({
+      history: client
+        .from("booking_status_history")
+        .select("id,status,created_at")
+        .eq("booking_id", id)
+        .order("id", { ascending: false })
+        .limit(30),
+      ledger: client
+        .from("payments")
+        .select("id,amount,created_at")
+        .eq("booking_id", id)
+        .order("created_at", { ascending: false })
+        .limit(20),
+      activity: client
+        .from("audit_logs")
+        .select("id,action,created_at")
+        .eq("target", booking.reference)
+        .order("created_at", { ascending: false })
+        .limit(20),
+      notesActivity: client
+        .from("audit_logs")
+        .select("id,action,created_at")
+        .eq("target", id)
+        .order("created_at", { ascending: false })
+        .limit(20),
+      ticket: client
+        .from("gaming_tickets")
+        .select("invoice_number,expires_at,redeemed_at")
+        .eq("booking_id", id)
+        .limit(1),
+    });
+    return out({ ...datasets, unavailable });
+  }
+  const compatibility: string[] = [];
+  async function bookings() {
+    const select = (fields: string) =>
+      client
+        .from("bookings")
+        .select(fields)
+        .order("starts_at", { ascending: false });
+    const current = await select(
+      bookingFields + ",archived_at,delivery_preference",
+    );
+    if (!isSchemaError(current.error?.code)) return current;
+    logAdminRead("bookings archive and delivery fields", current.error?.code);
+    compatibility.push("bookingArchive");
+    return select(bookingFields);
+  }
+  async function gateway() {
+    const select = (fields: string) =>
+      client
+        .from("gateway_orders")
+        .select(fields)
+        .order("created_at", { ascending: false });
+    const current = await select(gatewayFields + ",payable_amount");
+    if (!isSchemaError(current.error?.code)) return current;
+    logAdminRead("gateway payable amount", current.error?.code);
+    compatibility.push("gatewayAmounts");
+    return select(gatewayFields);
+  }
+  const maintenance = Promise.allSettled(
+    ["arena_session_tick", "arena_expire_extensions"].map(async (rpc) => {
+      const { error } = await client.rpc(rpc);
+      if (error) logAdminRead(rpc, error.code);
+    }),
+  );
   const queries = {
     coupons: client.from("coupons").select("*").order("id"),
-    gateway: client
-      .from("gateway_orders")
-      .select(
-        "order_id,booking_id,amount,payable_amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose",
-      )
-      .order("created_at", { ascending: false }),
+    gateway: gateway(),
     tickets: client
       .from("gaming_tickets")
       .select("booking_id,expires_at,redeemed_at"),
-    bookings: client
-      .from("bookings")
-      .select(
-        "id,reference,name,email,instagram,plan_id,plan_name,platform,minutes,base_price,discount,additional_charges,total,starts_at,ends_at,status,payment,phone,payment_required,payment_provider,checkout_expires_at,upi_reference,upi_state,notes,internal_notes,created_at,session_start,session_end,session_paused_at,archived_at,delivery_preference",
-      )
-      .order("starts_at", { ascending: false }),
+    bookings: bookings(),
     reservations: client
       .from("resource_reservations")
       .select("*")
@@ -209,18 +346,18 @@ export async function GET() {
       .order("created_at", { ascending: false }),
     site: client.from("website_settings").select("value").eq("id", 1).single(),
   };
-  const all = await Promise.all(
-    Object.entries(queries).map(async ([key, q]) => [key, await q] as const),
-  );
-  if (all.some(([, value]) => value.error))
-    return fail("Dashboard data could not be loaded.", 503);
+  const diagnostics = checkoutDiagnostics().catch(() => {
+    logAdminRead("checkout diagnostics");
+    return { available: false, latest: null, open: [] };
+  });
+  const { datasets, unavailable } = await readAdminDatasets(queries);
+  await maintenance;
   return out({
-    ...Object.fromEntries(all.map(([key, value]) => [key, value.data])),
+    ...datasets,
+    unavailable,
+    compatibility,
     pushKey: pushPublicKey(),
-    paymentGateway: {
-      ...safeGatewaySettings(),
-      checkout: await checkoutDiagnostics(),
-    },
+    paymentGateway: { ...safeGatewaySettings(), checkout: await diagnostics },
   });
 }
 export async function POST(req: NextRequest) {
@@ -517,27 +654,74 @@ export async function POST(req: NextRequest) {
           )
         : out({ count: data });
     }
+    case "cancel unpaid bookings": {
+      const p = z
+        .object({
+          ids: z.array(uuid).min(1).max(50),
+          confirmed: z.literal(true),
+        })
+        .safeParse(body);
+      if (!p.success) return fail("Confirm which unpaid bookings to cancel.");
+      const { data, error } = await client.rpc("arena_cancel_unpaid_bookings", {
+        p_ids: p.data.ids,
+        p_actor: user.id,
+      });
+      if (error) {
+        logAdminRead("bulk cancellation", error.code);
+        return fail(
+          isSchemaError(error.code)
+            ? "Apply the front desk migration to use bulk cancellation."
+            : "Only pending unpaid bookings without payment activity can be cancelled in bulk.",
+          409,
+        );
+      }
+      return out({ count: data });
+    }
     case "ticket": {
       const p = z
         .object({
           code: z.string().trim().min(4).max(80),
           redeem: z.boolean(),
-          override: z
-            .enum(["too_early", "too_late", "ticket_expired"])
-            .optional(),
+          override: z.enum(["too_early", "too_late"]).optional(),
+          overrideReason: z.string().trim().min(5).max(240).optional(),
         })
         .safeParse(body);
-      if (!p.success || (p.data.override && !p.data.redeem))
-        return fail("Scan a ticket or enter its booking code.");
+      if (
+        !p.success ||
+        (p.data.override && (!p.data.redeem || !p.data.overrideReason))
+      )
+        return fail("Enter a reason to confirm an out-of-time check-in.");
       const code = ticketScanCode(p.data.code);
       if (!code) return fail("This barcode could not be read.");
-      const { data, error } = await client.rpc("arena_ticket_scan", {
+      const input = {
         p_code: code,
         p_redeem: p.data.redeem,
         p_override: p.data.override ?? null,
         p_actor: user.id,
+      };
+      let result = await client.rpc("arena_ticket_scan", {
+        ...input,
+        p_override_reason: p.data.overrideReason ?? null,
       });
-      return error ? fail("Could not validate this ticket.", 409) : out(data);
+      if (isSchemaError(result.error?.code)) {
+        logAdminRead("front desk ticket scanner", result.error?.code);
+        if (p.data.override)
+          return fail(
+            "Apply the front desk migration to enable audited time overrides.",
+            409,
+          );
+        result = await client.rpc("arena_ticket_scan", input);
+        if (isSchemaError(result.error?.code))
+          result = await client.rpc("arena_ticket_lookup", {
+            p_code: code,
+            p_redeem: p.data.redeem,
+            p_actor: user.id,
+            p_early: false,
+          });
+      }
+      return result.error
+        ? fail("Could not validate this ticket.", 409)
+        : out(result.data);
     }
     case "session": {
       const p = z
@@ -794,6 +978,24 @@ export async function POST(req: NextRequest) {
       target = p.data.id;
       break;
     }
+    case "business contact": {
+      const p = z
+        .string()
+        .regex(/^\+91[6-9]\d{9}$/)
+        .safeParse(body.phone);
+      if (!p.success)
+        return fail("Enter an Indian mobile number including +91.");
+      result = await client.rpc("arena_update_contact_phone", {
+        p_phone: p.data,
+      });
+      if (isSchemaError(result.error?.code))
+        return fail(
+          "Apply the front desk migration to edit the public phone number.",
+          409,
+        );
+      target = "website contact";
+      break;
+    }
     case "site": {
       const p = siteSchema.safeParse(body.value);
       if (!p.success)
@@ -955,5 +1157,7 @@ export async function POST(req: NextRequest) {
   await client
     .from("audit_logs")
     .insert({ actor: user.id, action: body.action, target });
+  if (["site", "package", "business contact"].includes(body.action))
+    revalidateTag("arena-public-catalog");
   return out({ ok: true });
 }

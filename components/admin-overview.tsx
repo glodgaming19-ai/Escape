@@ -8,6 +8,7 @@ import {
   CreditCard,
   Ticket,
 } from "lucide-react";
+import { StatusPill } from "./status-pill";
 import { ist, money } from "../lib/content";
 
 type Booking = {
@@ -26,10 +27,8 @@ type Booking = {
 type Paid = { booking_id: string; amount: number; created_at: string };
 type Audit = { id: number; action: string; target: string; created_at: string };
 
-const day = (value: string) =>
-  new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" }).format(
-    new Date(value),
-  );
+const istDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" });
+const day = (value: string) => istDate.format(new Date(value));
 const formatDay = (value: string) =>
   new Intl.DateTimeFormat("en-IN", {
     day: "numeric",
@@ -67,6 +66,11 @@ function Counter({
 export function AdminOverview({
   bookings,
   payments,
+  expenses,
+  capacity,
+  reserved,
+  unavailable,
+  gatewayConfigured,
   audit,
   expiredTickets,
   freeMinutes,
@@ -77,6 +81,11 @@ export function AdminOverview({
 }: {
   bookings: Booking[];
   payments: Paid[];
+  expenses: number;
+  capacity: number;
+  reserved: number;
+  unavailable: string[];
+  gatewayConfigured: boolean;
   audit: Audit[];
   expiredTickets: number;
   freeMinutes: number;
@@ -94,6 +103,9 @@ export function AdminOverview({
   const [selected, setSelected] = useState("");
   const [chartMode, setMode] = useState<"revenue" | "bookings">("revenue");
   const byBooking = new Map(bookings.map((b) => [b.id, b]));
+  const gross = payments
+    .filter((p) => p.amount > 0)
+    .reduce((sum, p) => sum + p.amount, 0);
   const paid = payments.reduce((sum, p) => sum + p.amount, 0);
   const daily = payments
     .filter((p) => day(p.created_at) === today)
@@ -105,6 +117,16 @@ export function AdminOverview({
         ["confirmed", "rescheduled", "ready"].includes(b.status),
     )
     .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+  const dailyRevenue = new Map<string, number>();
+  for (const payment of payments) {
+    const key = day(payment.created_at);
+    dailyRevenue.set(key, (dailyRevenue.get(key) ?? 0) + payment.amount);
+  }
+  const dailyBookings = new Map<string, number>();
+  for (const booking of bookings) {
+    const key = day(booking.starts_at);
+    dailyBookings.set(key, (dailyBookings.get(key) ?? 0) + 1);
+  }
   const days = [];
   const from = Date.parse(start + "T00:00:00Z");
   const through = Date.parse(end + "T00:00:00Z");
@@ -112,10 +134,8 @@ export function AdminOverview({
     const d = new Date(t).toISOString().slice(0, 10);
     days.push({
       d,
-      revenue: payments
-        .filter((p) => day(p.created_at) === d)
-        .reduce((sum, p) => sum + p.amount, 0),
-      bookings: bookings.filter((b) => day(b.starts_at) === d).length,
+      revenue: dailyRevenue.get(d) ?? 0,
+      bookings: dailyBookings.get(d) ?? 0,
     });
   }
   const point = days.find((d) => d.d === selected) ?? days.at(-1);
@@ -124,9 +144,19 @@ export function AdminOverview({
   const top = Math.min(0, low),
     range = high - top;
   const stats = [
-    ["Total revenue", paid, CreditCard, true],
+    ["Total revenue", gross, CreditCard, true],
+    ["Expenses", expenses, CreditCard, true],
+    ["Net revenue", paid - expenses, CreditCard, true],
     ["Today’s revenue", daily, CreditCard, true],
     ["Total bookings", bookings.length, CalendarDays, false],
+    [
+      "Confirmed bookings",
+      bookings.filter((b) =>
+        ["confirmed", "ready", "rescheduled"].includes(b.status),
+      ).length,
+      CalendarDays,
+      false,
+    ],
     [
       "Today’s bookings",
       bookings.filter((b) => day(b.starts_at) === today).length,
@@ -188,6 +218,20 @@ export function AdminOverview({
     out[b.email] = (out[b.email] || 0) + 1;
     return out;
   }, {});
+  const has = (...sources: string[]) =>
+    sources.every((source) => !unavailable.includes(source));
+  const metricSource = (label: string) =>
+    label === "Expenses"
+      ? has("expenses")
+      : label === "Net revenue"
+        ? has("expenses", "payments")
+        : label.includes("revenue")
+          ? has("payments")
+          : label === "Expired tickets"
+            ? has("tickets")
+            : label.includes("slots") || label.includes("hours")
+              ? has("site", "reservations")
+              : has("bookings");
   return (
     <div className="ops-overview">
       {!analytics && (
@@ -197,6 +241,18 @@ export function AdminOverview({
               <span className="eyebrow">ESCAPE · ARENA OPERATIONS</span>
               <h2>{formatDay(today)} operations</h2>
               <p>India Standard Time</p>
+              <div className="ops-health">
+                <StatusPill
+                  value={unavailable.length ? "limited data" : "data connected"}
+                />
+                <StatusPill
+                  value={
+                    gatewayConfigured
+                      ? "gateway configured"
+                      : "gateway setup required"
+                  }
+                />
+              </div>
             </div>
             <button
               className="button"
@@ -210,7 +266,11 @@ export function AdminOverview({
               <article key={label} className="panel">
                 <Icon size={16} />
                 <span>{label}</span>
-                <Counter value={value} currency={currency} />
+                {metricSource(label) ? (
+                  <Counter value={value} currency={currency} />
+                ) : (
+                  <strong aria-label="Data unavailable">—</strong>
+                )}
               </article>
             ))}
           </div>
@@ -258,7 +318,9 @@ export function AdminOverview({
               />
             </label>
           </div>
-          {days.length ? (
+          {!has(chartMode === "revenue" ? "payments" : "bookings") ? (
+            <p>Trend data is temporarily unavailable.</p>
+          ) : days.length ? (
             <>
               <div
                 className="ops-bars"
@@ -316,6 +378,7 @@ export function AdminOverview({
           )}
           <button
             className="button secondary"
+            disabled={!has("bookings", "payments")}
             onClick={() =>
               exportRows("escape-analytics", [
                 ["Date", "Net revenue (paise)", "Bookings"],
@@ -344,7 +407,9 @@ export function AdminOverview({
             {analytics ? "BOOKING PERFORMANCE" : "FRONT DESK"}
           </span>
           <h3>{analytics ? "Range summary" : "Upcoming reservations"}</h3>
-          {analytics ? (
+          {!has("bookings") ? (
+            <p>Booking data is temporarily unavailable.</p>
+          ) : analytics ? (
             <dl className="summary">
               <dt>Average booking value</dt>
               <dd>
@@ -403,8 +468,70 @@ export function AdminOverview({
       {!analytics && (
         <div className="ops-insights">
           <article className="panel ops-feed">
+            <h3>Arena capacity</h3>
+            {has("site", "reservations") && capacity > 0 ? (
+              <>
+                <progress
+                  value={Math.min(reserved, capacity)}
+                  max={capacity}
+                  aria-label="Reserved arena capacity"
+                />
+                <p>
+                  {Math.round((Math.min(reserved, capacity) / capacity) * 100)}%
+                  reserved in the published schedule
+                </p>
+              </>
+            ) : (
+              <p>
+                {has("site", "reservations")
+                  ? "No future operating hours are published."
+                  : "Capacity data is temporarily unavailable."}
+              </p>
+            )}
+            <div className="actions">
+              <button
+                className="button secondary"
+                onClick={() => navigate("Booking Calendar")}
+              >
+                Open calendar
+              </button>
+              <button
+                className="button secondary"
+                onClick={() => navigate("Live Sessions")}
+              >
+                Live sessions
+              </button>
+            </div>
+          </article>
+          <article className="panel ops-feed">
+            <h3>Package popularity</h3>
+            {!has("bookings") ? (
+              <p>Booking data is temporarily unavailable.</p>
+            ) : packages.length ? (
+              packages.slice(0, 5).map(([name, count]) => (
+                <div className="ops-popularity" key={name}>
+                  <span>{name}</span>
+                  <strong>{count}</strong>
+                  <progress
+                    value={count}
+                    max={packages[0][1]}
+                    aria-label={name + " bookings"}
+                  />
+                </div>
+              ))
+            ) : (
+              <p>No bookings in the selected period.</p>
+            )}
+          </article>
+        </div>
+      )}
+      {!analytics && (
+        <div className="ops-insights">
+          <article className="panel ops-feed">
             <h3>Recent transactions</h3>
-            {payments.length ? (
+            {!has("payments") ? (
+              <p>Transaction data is temporarily unavailable.</p>
+            ) : payments.length ? (
               payments.slice(0, 5).map((p, i) => (
                 <div
                   className="ops-feed-item"
@@ -421,7 +548,9 @@ export function AdminOverview({
           </article>
           <article className="panel ops-feed">
             <h3>Activity</h3>
-            {audit.length ? (
+            {!has("audit") ? (
+              <p>Audit data is temporarily unavailable.</p>
+            ) : audit.length ? (
               audit.slice(0, 5).map((a) => (
                 <div className="ops-feed-item" key={a.id}>
                   <strong>{a.action}</strong>

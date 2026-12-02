@@ -1,3 +1,5 @@
+import { Phone } from "lucide-react";
+import { contactPhoneLabel } from "../../lib/content";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CustomBooking } from "../../components/custom-booking";
@@ -127,6 +129,10 @@ export default async function Section({ params, searchParams }: Props) {
                 opening hours and available dates. Detailed directions are
                 shared privately with confirmed customers.
               </p>
+              <a className="button" href={"tel:" + data.settings.contactPhone}>
+                <Phone size={17} /> Call{" "}
+                {contactPhoneLabel(data.settings.contactPhone)}
+              </a>{" "}
               <a className="button secondary" href={data.settings.instagram}>
                 Instagram · @itz._gg_
               </a>
