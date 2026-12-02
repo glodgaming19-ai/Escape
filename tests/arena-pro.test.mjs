@@ -673,7 +673,13 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       ...siteBefore,
       settings: { ...siteBefore.settings, contactPhone: "+919226462473" },
     });
-    const desk = async (reference, at, method, received, phone = null) =>
+    const desk = async (
+      reference,
+      at,
+      method,
+      received,
+      phone = "+919876543210",
+    ) =>
       await first("select * from arena_front_desk_book($1,$2)", [
         {
           reference,
@@ -696,6 +702,7 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       start: clock("23:55", next),
       method: "later",
       name: "Walk-in",
+      phone: "+919876543210",
       plan: "quick",
       minutes: 5,
       delivery: "in_person",
@@ -722,6 +729,7 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       received: 0,
       paymentNote: "Owner approved",
       name: "Walk-in",
+      phone: "+919876543210",
       plan: "quick",
       minutes: 5,
       delivery: "in_person",
@@ -936,6 +944,204 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         )
       ).permitted,
       true,
+    );
+    // Migration 16 protects existing gateway orders and booking history
+    // while invalidating the customer checkout and releasing equipment.
+    const laterDate = (await first("select ($1::date+3)::text as day", [next]))
+      .day;
+    await q(
+      "update website_settings set value=jsonb_build_object('settings',jsonb_build_object('start',$1::text,'end',$1::text,'open',0,'close',1440))",
+      [laterDate],
+    );
+    const future = (t) => clock(t, laterDate);
+    await q(
+      "insert into coupons(id,kind,value,max_uses,plan_id) values ('SYNCONCE','fixed',100,1,'quick'),('UNUSED','fixed',100,null,null)",
+    );
+    await q("select arena_manage_coupon('UNUSED','delete',$1)", [actor]);
+    assert.equal(
+      await first("select id from coupons where id='UNUSED'"),
+      undefined,
+    );
+    const quote = () =>
+      first("select arena_coupon_quote('quick','SYNCONCE') as offer");
+    assert.deepEqual((await quote()).offer, (await quote()).offer);
+    const stopped = await book(
+      "quick",
+      future("10:00"),
+      "SYNCSTOP",
+      4800,
+      "SYNCONCE",
+    );
+    await q("select arena_gateway_prepare($1)", [stopped.id]);
+    await attachAdjusted(
+      await journal("booking", stopped.id, 4800, "fg_SYNCSTOP"),
+      4800,
+    );
+    await q("select arena_staff_booking_change($1,'cancelled',$2,'unpaid')", [
+      stopped.id,
+      actor,
+    ]);
+    assert.equal((await slot("quick", "10:00", laterDate)).state, "available");
+    assert.equal(
+      (await first("select arena_claim_checkout_check('fg_SYNCSTOP') claimed"))
+        .claimed,
+      false,
+    );
+    assert.equal(
+      await settle("fg_SYNCSTOP", 4800, 4800, "420976733331"),
+      "review",
+    );
+    assert.equal(
+      (await first("select status from bookings where id=$1", [stopped.id]))
+        .status,
+      "cancelled",
+    );
+    assert.equal(
+      await first("select code from gaming_tickets where booking_id=$1", [
+        stopped.id,
+      ]),
+      undefined,
+    );
+    assert.equal(
+      await first("select id from payments where booking_id=$1", [stopped.id]),
+      undefined,
+    );
+    assert.equal((await quote()).offer.total, 4800);
+    await assert.rejects(
+      q("select arena_manage_coupon('SYNCONCE','delete',$1)", [actor]),
+      { code: "P1601" },
+    );
+    await q("select arena_manage_coupon('SYNCONCE','archive',$1)", [actor]);
+    await assert.rejects(quote(), { code: "22023", detail: "archived" });
+    assert.equal(
+      (await first("select total from bookings where id=$1", [stopped.id]))
+        .total,
+      4800,
+    );
+    await q("select arena_manage_coupon('SYNCONCE','restore',$1)", [actor]);
+    await assert.rejects(quote(), { code: "22023", detail: "inactive" });
+    await q("select arena_manage_coupon('SYNCONCE','activate',$1)", [actor]);
+    assert.equal((await quote()).offer.total, 4800);
+
+    const replaced = await book(
+      "quick",
+      future("11:00"),
+      "SYNCSWAP",
+      4800,
+      "SYNCONCE",
+    );
+    await q("select arena_gateway_prepare($1)", [replaced.id]);
+    await attachAdjusted(
+      await journal("booking", replaced.id, 4800, "fg_SYNCSWAP"),
+      4800,
+    );
+    await q("select arena_supersede_checkout('SYNCSWAP')");
+    assert.equal(
+      (
+        await first("select checkout_replaced from bookings where id=$1", [
+          replaced.id,
+        ])
+      ).checkout_replaced,
+      true,
+    );
+    const fresh = await book("quick", future("11:00"), "SYNCFRESH", 4900);
+    assert.equal(fresh.total, 4900);
+    assert.equal(
+      (
+        await first(
+          "select amount from gateway_orders where order_id='fg_SYNCSWAP'",
+        )
+      ).amount,
+      4800,
+    );
+    await assert.rejects(
+      q("update bookings set coupon_id=null where id=$1", [replaced.id]),
+      { code: "22023" },
+    );
+
+    const paidAtDesk = await book("quick", future("13:00"), "SYNCCASH", 4900);
+    await q("select arena_gateway_prepare($1)", [paidAtDesk.id]);
+    await attachAdjusted(
+      await journal("booking", paidAtDesk.id, 4900, "fg_SYNCCASH"),
+      4900,
+    );
+    await q(
+      "select arena_record_offline_payment($1,$2,'cash',4900,null,'Paid at desk')",
+      [paidAtDesk.id, actor],
+    );
+    await assert.rejects(
+      q("select arena_staff_booking_change($1,'cancelled',$2,'unpaid')", [
+        paidAtDesk.id,
+        actor,
+      ]),
+      { code: "P1605" },
+    );
+    assert.equal(
+      await settle("fg_SYNCCASH", 4900, 4900, "420976733332"),
+      "review",
+    );
+    assert.equal(
+      (
+        await first(
+          "select count(*)::int count from payments where booking_id=$1",
+          [paidAtDesk.id],
+        )
+      ).count,
+      1,
+    );
+    assert.equal(
+      (
+        await first(
+          "select count(*)::int count from gaming_tickets where booking_id=$1",
+          [paidAtDesk.id],
+        )
+      ).count,
+      1,
+    );
+
+    const contactBooking = {
+      reference: "CONTACT",
+      hash: "contact-key",
+      start: future("16:00"),
+      method: "cash",
+      received: 4900,
+      name: "Contact Player",
+      plan: "quick",
+      delivery: "in_person",
+      automated: true,
+    };
+    const createContact = (details) =>
+      first("select * from arena_front_desk_book($1,$2)", [
+        { ...contactBooking, ...details },
+        actor,
+      ]);
+    await assert.rejects(createContact({}), { code: "P1606" });
+    await assert.rejects(createContact({ email: "bad-address" }), {
+      code: "P1607",
+    });
+    const emailOnly = await createContact({ email: "onsite@example.test" });
+    assert.equal(emailOnly.phone, null);
+    assert.ok(
+      await first("select code from gaming_tickets where booking_id=$1", [
+        emailOnly.id,
+      ]),
+    );
+    const whatsapp = await createContact({
+      reference: "CONTACTWA",
+      hash: "contact-wa",
+      start: future("16:30"),
+      phone: "+919876543210",
+      delivery: "whatsapp",
+      deliveryConsent: true,
+    });
+    assert.equal(
+      (
+        await first(
+          "select channel from ticket_deliveries where booking_id=$1",
+          [whatsapp.id],
+        )
+      ).channel,
+      "whatsapp",
     );
     await db.exec("set role anon");
     await assert.rejects(q("select * from arena_operations"), {

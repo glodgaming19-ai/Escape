@@ -1,3 +1,4 @@
+import { promoError } from "../../../lib/booking-promo";
 import { availabilityMessage } from "../../../lib/availability";
 import { createHash, randomBytes } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
@@ -37,7 +38,7 @@ const email = z
   .transform((v) => v.toLowerCase());
 const detail = z.string().trim().min(5).max(2000);
 const safeFields =
-  "id,reference,name,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference,booking_mode,rental_collected_at,rental_returned_at";
+  "id,reference,name,plan_id,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference,booking_mode,rental_collected_at,rental_returned_at,checkout_replaced";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
@@ -69,6 +70,38 @@ async function tracked(key: string, allowDeliveryLink = false) {
     .maybeSingle();
   return alias.error?.code === "42703" ? primary : alias;
 }
+function canPay(booking: {
+  payment_required: boolean;
+  payment: string;
+  status: string;
+  upi_state: string | null;
+  checkout_expires_at: string | null;
+}) {
+  return (
+    booking.payment_required &&
+    booking.payment === "unpaid" &&
+    ["pending", "under review"].includes(booking.status) &&
+    booking.upi_state !== "submitted" &&
+    Boolean(
+      booking.checkout_expires_at &&
+      Date.parse(booking.checkout_expires_at) > Date.now(),
+    )
+  );
+}
+
+async function bookingSnapshot(key: string) {
+  const { data: booking, error } = await tracked(key, true);
+  if (error || !booking)
+    return { booking: null, error: Boolean(error), gateway: null };
+  // Keep looking up a previous gateway order after offline settlement or cancellation.
+  const gateway = await db()
+    .from("gateway_orders")
+    .select("order_id,state,checkout_checked_at")
+    .eq("booking_id", booking.id)
+    .eq("purpose", "booking")
+    .maybeSingle();
+  return { booking, error: Boolean(gateway.error), gateway: gateway.data };
+}
 export async function GET(req: NextRequest) {
   if (!configured())
     return fail("Live booking is temporarily unavailable.", 503);
@@ -83,6 +116,8 @@ export async function GET(req: NextRequest) {
           .regex(/^[a-zA-Z0-9-]{3,24}$/),
       })
       .safeParse({ plan: q.get("plan"), code: q.get("code") });
+    if (q.getAll("code").length !== 1 || q.has("coupon") || q.has("codes"))
+      return fail("Apply one promo code at a time.");
     if (!input.success) return fail("Enter a valid promo code.");
     if (!(await limit(req, "coupon", 25)))
       return fail("Please try again in a few minutes.", 429);
@@ -91,7 +126,12 @@ export async function GET(req: NextRequest) {
       p_code: input.data.code,
     });
     return error
-      ? fail("That promo code is unavailable for this package.", 409)
+      ? error.code === "22023"
+        ? fail(promoError(error.details ?? "invalid"), 409)
+        : fail(
+            "Promo verification is temporarily unavailable. Try again shortly.",
+            503,
+          )
       : out(data);
   }
   if (q.get("action") === "time") {
@@ -201,6 +241,8 @@ export async function POST(req: NextRequest) {
       "payment",
       "invoice",
       "gateway status",
+      "booking status",
+      "replace checkout",
       "extension status",
     ].includes(action)
   )
@@ -209,7 +251,7 @@ export async function POST(req: NextRequest) {
     !(await limit(
       req,
       action,
-      ["gateway status", "extension status"].includes(action)
+      ["gateway status", "extension status", "booking status"].includes(action)
         ? 450
         : action === "track"
           ? 60
@@ -221,6 +263,7 @@ export async function POST(req: NextRequest) {
   if (action === "book") {
     const input = z
       .object({
+        action: z.literal("book"),
         plan: z.string().min(1).max(48),
         start: iso,
         expected: z.number().int().min(0).max(100000000),
@@ -238,7 +281,16 @@ export async function POST(req: NextRequest) {
         delivery: z.enum(["email", "whatsapp", "both"]).default("email"),
         website: z.literal("").default(""),
       })
+      .strict()
       .safeParse(body);
+    if (
+      body.coupons !== undefined ||
+      body.promoCodes !== undefined ||
+      (body.coupon !== undefined &&
+        (typeof body.coupon !== "string" ||
+          !/^[A-Z0-9-]{3,24}$/.test(body.coupon)))
+    )
+      return fail("Apply one valid promo code per booking.");
     if (!input.success)
       return fail(
         "Check your contact details and confirm the booking conditions.",
@@ -291,11 +343,7 @@ export async function POST(req: NextRequest) {
         p_automated: true,
       },
     );
-    if (error?.code === "22023")
-      return fail(
-        "This package price changed. Reload the booking page and review the new price.",
-        409,
-      );
+    if (error?.code === "22023") return fail(promoError(error.details), 409);
     if (error)
       return error.code === "23P01"
         ? fail(availabilityMessage(error.details), 409)
@@ -397,45 +445,83 @@ export async function POST(req: NextRequest) {
           : null,
     });
   }
-  if (action === "gateway status") {
-    if (!famGatewayEnabled())
-      return fail("Payment verification is unavailable.", 503);
+  if (action === "replace checkout") {
+    const key = token.safeParse(body.key);
+    if (!key.success || body.confirmed !== true)
+      return fail("Confirm this checkout replacement.");
+    const { error } = await client.rpc("arena_supersede_checkout", {
+      p_hash: hash(key.data),
+    });
+    return error
+      ? fail(
+          "This checkout can no longer be replaced. Check its current status before booking again.",
+          409,
+        )
+      : out({ ok: true });
+  }
+  if (action === "booking status" || action === "gateway status") {
     const key = token.safeParse(body.key);
     if (!key.success) return fail("Use your private booking link.");
-    const { data: b } = await tracked(key.data);
-    if (b?.payment === "received")
-      return out({ state: "verified", checkedAt: new Date().toISOString() });
-    if (!b || b.payment_provider !== "famgateway")
-      return fail("Payment order not found.", 404);
-    const { data: g } = await client
-      .from("gateway_orders")
-      .select("order_id,state,checkout_checked_at")
-      .eq("booking_id", b.id)
-      .eq("purpose", "booking")
-      .maybeSingle();
-    if (!g) return fail("Payment order not found.", 404);
-    const result = (state: string, providerChecked = g.checkout_checked_at) =>
-      out({ state, checkedAt: new Date().toISOString(), providerChecked });
-    if (
-      g.state === "verified" ||
-      g.state === "review" ||
-      body.checkProvider !== true
-    )
-      return result(g.state);
-    try {
-      const claim = await client.rpc("arena_claim_checkout_check", {
-        p_order: g.order_id,
+    let snapshot = await bookingSnapshot(key.data);
+    if (snapshot.error) return fail("Could not check the booking status.", 503);
+    if (!snapshot.booking) return fail("Booking not found.", 404);
+    const payable = () => Boolean(snapshot.booking && canPay(snapshot.booking));
+    const local = () => {
+      const b = snapshot.booking!;
+      const stillPayable =
+        payable() &&
+        (b.payment_provider !== "famgateway" ||
+          snapshot.gateway?.state === "pending");
+      const state = ["cancelled", "rejected", "expired", "no-show"].includes(
+        b.status,
+      )
+        ? b.status
+        : b.payment === "refunded"
+          ? "refunded"
+          : b.payment === "received"
+            ? "verified"
+            : snapshot.gateway?.state === "review"
+              ? "review"
+              : b.payment_required &&
+                  b.checkout_expires_at &&
+                  !payable() &&
+                  b.upi_state !== "submitted"
+                ? "expired"
+                : (snapshot.gateway?.state ?? "pending");
+      return out({
+        booking: b,
+        state,
+        acceptingPayment: stillPayable,
+        gatewayState: snapshot.gateway?.state ?? null,
+        checkedAt: new Date().toISOString(),
+        providerChecked: snapshot.gateway?.checkout_checked_at ?? null,
       });
-      if (claim.error || claim.data !== true) return result(g.state);
-      const state = await verifyOrder(g.order_id, "polling");
-      if (state === "verified") after(() => dispatchTicketDeliveries(b.id));
-      return result(state, new Date().toISOString());
-    } catch {
-      return fail(
-        "The payment provider is still checking. You can try again shortly.",
-        503,
-      );
+    };
+    if (
+      action === "gateway status" &&
+      body.checkProvider === true &&
+      payable() &&
+      snapshot.gateway?.state === "pending" &&
+      famGatewayEnabled()
+    ) {
+      const order = snapshot.gateway.order_id;
+      const claim = await client.rpc("arena_claim_checkout_check", {
+        p_order: order,
+      });
+      if (!claim.error && claim.data === true) {
+        try {
+          if ((await verifyOrder(order, "polling")) === "verified") {
+            const id = snapshot.booking.id;
+            after(() => dispatchTicketDeliveries(id));
+          }
+        } catch {
+          // Local booking state stays available during a provider outage.
+        }
+        const current = await bookingSnapshot(key.data);
+        if (current.booking && !current.error) snapshot = current;
+      }
     }
+    return local();
   }
   if (action === "payment" || action === "giveaway") {
     const key = token.safeParse(body.key);
@@ -630,21 +716,13 @@ export async function POST(req: NextRequest) {
         .eq("booking_id", data.id)
         .order("created_at"),
     ]);
-    const payable =
-      data.payment_required &&
-      data.payment === "unpaid" &&
-      ["pending", "under review"].includes(data.status) &&
-      data.upi_state !== "submitted" &&
-      Date.parse(data.checkout_expires_at) > Date.now();
-    const { data: gateway } =
-      data.payment_provider === "famgateway"
-        ? await client
-            .from("gateway_orders")
-            .select("intent,state,payable_amount")
-            .eq("booking_id", data.id)
-            .eq("purpose", "booking")
-            .maybeSingle()
-        : { data: null };
+    const payable = canPay(data);
+    const { data: gateway } = await client
+      .from("gateway_orders")
+      .select("intent,state,payable_amount")
+      .eq("booking_id", data.id)
+      .eq("purpose", "booking")
+      .maybeSingle();
     const channels = deliveryCapabilities();
     const { data: deliveryRows } = ticket
       ? await client

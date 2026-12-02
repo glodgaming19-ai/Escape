@@ -23,7 +23,8 @@ export async function GET(request: Request) {
     const client = db();
     const session = await client.rpc("arena_session_tick");
     const holds = await client.rpc("arena_expire_extensions");
-    if (session.error || holds.error)
+    const checkouts = await client.rpc("arena_expire_checkout");
+    if (session.error || holds.error || checkouts.error)
       return Response.json({ error: "Maintenance failed." }, { status: 503 });
     const [pushes, reconciled] = await Promise.all([
       sendAlerts(),

@@ -38,6 +38,8 @@ type Receipt = {
   reference: string;
   name: string;
   plan_name: string;
+  plan_id?: string | null;
+  checkout_replaced?: boolean;
   booking_mode?: "session" | "rental";
   minutes: number;
   rental_collected_at?: string | null;
@@ -154,16 +156,145 @@ class ArenaRequestError extends Error {
     super(message);
   }
 }
-export async function send(payload: Record<string, unknown>) {
+export async function send(
+  payload: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
   const res = await fetch("/api/arena", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) throw new ArenaRequestError(data.error, res.status);
   return data;
 }
+type BookingSnapshot = {
+  booking: Receipt;
+  state: string;
+  acceptingPayment: boolean;
+  gatewayState: string | null;
+};
+type TrackingResult = {
+  booking: Receipt;
+  checkout: CheckoutDetails | null;
+  ticket?: {
+    invoice: string;
+    expires: string;
+    state: string;
+    qr: string | null;
+    barcode: string | null;
+  } | null;
+  gatewayState?: string | null;
+  delivery?: DeliveryCapabilities;
+  history: { status: string; created_at: string }[];
+  requests: { kind: string; status: string; created_at: string }[];
+};
+
+function useBookingSync(
+  key: string,
+  receive: (
+    snapshot: BookingSnapshot,
+    signal: AbortSignal,
+  ) => void | Promise<void>,
+  refresh = 0,
+) {
+  const handler = useRef(receive);
+  useEffect(() => {
+    handler.current = receive;
+  }, [receive]);
+  useEffect(() => {
+    if (!key) return;
+    const control = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let checking = false;
+    async function check() {
+      if (control.signal.aborted || document.hidden || checking) return;
+      checking = true;
+      try {
+        const snapshot = await send(
+          { action: "booking status", key },
+          control.signal,
+        );
+        if (!control.signal.aborted)
+          await handler.current(snapshot, control.signal);
+      } catch {
+        // Resume local synchronization on the next interval or when the tab returns.
+      } finally {
+        checking = false;
+        if (!control.signal.aborted) timer = setTimeout(check, 2500);
+      }
+    }
+    const visible = () => {
+      clearTimeout(timer);
+      void check();
+    };
+    void check();
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      control.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [key, refresh]);
+}
+
+function BookingStop({ booking, state }: { booking: Receipt; state?: string }) {
+  const place = booking.status;
+  const status =
+    booking.payment === "refunded"
+      ? "refunded"
+      : ["cancelled", "rejected", "no-show", "expired"].includes(place)
+        ? place
+        : state;
+  if (
+    !["cancelled", "rejected", "no-show", "expired", "refunded"].includes(
+      status ?? "",
+    )
+  )
+    return null;
+  const cancelled = status === "cancelled";
+  const title = cancelled
+    ? "Booking Cancelled"
+    : status === "refunded"
+      ? "Payment Refunded"
+      : status === "rejected"
+        ? "Booking Rejected"
+        : status === "expired"
+          ? "Booking Expired"
+          : "Booking Closed";
+  return (
+    <section className="panel stack" role="status">
+      <h2>{title}</h2>
+      <p>
+        {cancelled && !booking.checkout_replaced
+          ? "This booking has been cancelled by Escape Gaming Arena. Please do not make a payment for this booking."
+          : booking.checkout_replaced
+            ? "This checkout was closed when you changed the promo. Please do not pay using the previous QR."
+            : "This booking no longer accepts payment. Contact Escape if you already sent a transfer."}
+      </p>
+      <div className="actions">
+        <a className="button" href="/book">
+          Book Another Slot
+        </a>
+        <Link className="button secondary" href="/contact">
+          Contact Escape
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+function PaymentReview({ status }: { status?: string | null }) {
+  return status === "review" ? (
+    <p role="status">
+      A payment for this booking needs staff review. Contact Escape with your
+      booking reference before sending another payment.
+    </p>
+  ) : null;
+}
+
 const today = () =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" }).format(
     new Date(),
@@ -224,10 +355,17 @@ function Summary({ b }: { b: Receipt }) {
           }
         />
       </dd>
-      <dt>Payment</dt>
-      <dd>
-        <StatusPill value={b.payment} />
-      </dd>
+      {(b.payment !== "unpaid" ||
+        !["cancelled", "rejected", "no-show", "expired"].includes(
+          b.status,
+        )) && (
+        <>
+          <dt>Payment</dt>
+          <dd>
+            <StatusPill value={b.payment} />
+          </dd>
+        </>
+      )}
     </dl>
   );
 }
@@ -267,12 +405,61 @@ export function Booking({
       key: string;
       checkout: CheckoutDetails | null;
       delivery?: DeliveryCapabilities;
+      state?: string;
+      gatewayState?: string | null;
     }>();
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [replaceBusy, setReplaceBusy] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  useBookingSync(
+    receipt?.key ?? "",
+    (snapshot) => {
+      setReceipt(
+        (current) =>
+          current && {
+            ...current,
+            booking: snapshot.booking,
+            checkout: snapshot.acceptingPayment ? current.checkout : null,
+            state: snapshot.state,
+            gatewayState: snapshot.gatewayState,
+          },
+      );
+    },
+    syncVersion,
+  );
+  async function replaceCheckout() {
+    if (
+      !receipt ||
+      replaceBusy ||
+      !window.confirm(
+        "Close this checkout and review a new booking with a different promo? If you already paid, contact Escape instead.",
+      )
+    )
+      return;
+    setReplaceBusy(true);
+    setError("");
+    try {
+      await send({
+        action: "replace checkout",
+        key: receipt.key,
+        confirmed: true,
+      });
+      setReceipt(undefined);
+      setReplacing(true);
+      go(5);
+    } catch (error) {
+      setError((error as Error).message);
+      setSyncVersion((n) => n + 1);
+    } finally {
+      setReplaceBusy(false);
+    }
+  }
   const successHeading = useRef<HTMLHeadingElement>(null);
   const confirmed = receipt?.booking.payment === "received";
   useEffect(() => {
     if (confirmed) {
       successHeading.current?.focus();
+      playArenaSound("success");
     }
   }, [confirmed]);
   const [customer, setCustomer] = useState({
@@ -296,8 +483,16 @@ export function Booking({
     plan: string;
   } | null>(null);
   const currentCoupon = coupon?.plan === plan ? coupon : null;
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoError, setPromoError] = useState("");
+  const applying = useRef(false);
+  const promoPlan = useRef(plan);
+  promoPlan.current = plan;
   async function applyCoupon() {
-    setError("");
+    if (applying.current || currentCoupon || !code.trim()) return;
+    applying.current = true;
+    setPromoBusy(true);
+    setPromoError("");
     const query = new URLSearchParams({ action: "coupon", plan, code });
     try {
       const response = await fetch("/api/arena?" + query, {
@@ -305,10 +500,12 @@ export function Booking({
       });
       const result = await response.json();
       if (!response.ok) throw Error(result.error);
-      setCoupon({ ...result, plan });
+      if (promoPlan.current === plan) setCoupon({ ...result, plan });
     } catch (e) {
-      setCoupon(null);
-      setError((e as Error).message);
+      if (promoPlan.current === plan) setPromoError((e as Error).message);
+    } finally {
+      applying.current = false;
+      setPromoBusy(false);
     }
   }
   const [customTime, setCustomTime] = useState("");
@@ -442,7 +639,7 @@ export function Booking({
     setStep(i);
   }
   async function submit() {
-    if (!slot || !selected || loading) return;
+    if (!slot || !selected || loading || applying.current) return;
     playArenaSound("tap");
     setLoading(true);
     setError("");
@@ -484,18 +681,31 @@ export function Booking({
         {receipt.booking.payment === "received" && (
           <CheckCircle2 className="accent" size={44} />
         )}
-        <h2 ref={successHeading} tabIndex={-1} aria-live="polite">
-          {receipt.checkout
-            ? "Complete your booking"
-            : receipt.booking.payment === "received"
-              ? "Booking confirmed"
-              : "Booking request submitted"}
-        </h2>
+        {!["cancelled", "rejected", "expired", "no-show", "refunded"].includes(
+          receipt.state ?? "",
+        ) && (
+          <h2 ref={successHeading} tabIndex={-1} aria-live="polite">
+            {receipt.checkout
+              ? "Complete your booking"
+              : receipt.booking.payment === "received" ||
+                  [
+                    "confirmed",
+                    "ready",
+                    "rescheduled",
+                    "started",
+                    "completed",
+                  ].includes(receipt.booking.status)
+                ? "Booking confirmed"
+                : "Booking request submitted"}
+          </h2>
+        )}
         <p>
           {receipt.booking.upi_state === "submitted"
             ? "Payment reference received. Escape will verify the transfer before confirming."
             : "Save this private tracking link to check your booking later."}
         </p>
+        <BookingStop booking={receipt.booking} state={receipt.state} />
+        <PaymentReview status={receipt.gatewayState} />
         <Summary b={receipt.booking} />
         {receipt.checkout && (
           <CheckoutCard
@@ -509,21 +719,8 @@ export function Booking({
                 checkProvider,
               })
             }
-            complete={(state) => {
-              if (state === "verified")
-                setReceipt(
-                  (previous) =>
-                    previous && {
-                      ...previous,
-                      checkout: null,
-                      booking: {
-                        ...previous.booking,
-                        payment: "received",
-                        status: "confirmed",
-                      },
-                    },
-                );
-            }}
+            bookingSync
+            complete={() => setSyncVersion((n) => n + 1)}
             submit={async (reference) => {
               await send({ action: "payment", key: receipt.key, reference });
               setReceipt({
@@ -539,6 +736,15 @@ export function Booking({
           />
         )}
         <div className="actions">
+          {receipt.checkout && (
+            <button
+              className="button secondary"
+              disabled={replaceBusy}
+              onClick={() => void replaceCheckout()}
+            >
+              Change Promo Code
+            </button>
+          )}
           <Link className="button" href={"/track#" + receipt.key}>
             {receipt.booking.payment === "received"
               ? "Open gaming ticket"
@@ -666,6 +872,9 @@ export function Booking({
                   aria-pressed={p.id === plan}
                   onClick={() => {
                     setPlan(p.id);
+                    setCoupon(null);
+                    setCode("");
+                    setPromoError("");
                     setDate(initialDate || "");
                     setSlot(undefined);
                     go(2);
@@ -991,6 +1200,12 @@ export function Booking({
       {step === 5 && selected && slot && (
         <>
           <h2>Review your booking</h2>
+          {replacing && (
+            <p role="status">
+              The previous checkout is closed. Review the promo and total to
+              create a new checkout.
+            </p>
+          )}
           <form
             className="coupon-form"
             onSubmit={(e) => {
@@ -1001,25 +1216,45 @@ export function Booking({
             <label>
               Promo code
               <input
-                value={code}
+                value={currentCoupon?.code ?? code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
                 maxLength={24}
+                readOnly={Boolean(currentCoupon)}
+                disabled={promoBusy}
               />
             </label>
-            <button className="button secondary">Apply Promo</button>
-            {currentCoupon && (
+            {currentCoupon ? (
               <button
                 type="button"
-                className="text-link"
+                className="button secondary"
                 onClick={() => {
                   setCoupon(null);
                   setCode("");
+                  setPromoError("");
                 }}
               >
-                Remove {currentCoupon.code}
+                Remove
+              </button>
+            ) : (
+              <button
+                className="button secondary"
+                disabled={promoBusy || !code.trim()}
+              >
+                {promoBusy ? "Applying…" : "Apply Promo"}
               </button>
             )}
           </form>
+          {currentCoupon && (
+            <p className="promo-success" role="status">
+              ✓ Promo code applied successfully. You save{" "}
+              {money(currentCoupon.discount)}.
+            </p>
+          )}
+          {promoError && (
+            <p className="error" role="alert">
+              {promoError}
+            </p>
+          )}
           <dl className="summary">
             <dt>Platform</dt>
             <dd>{platform === "ps5" ? "PlayStation 5" : "PC"}</dd>
@@ -1062,7 +1297,11 @@ export function Booking({
               : "There is no payment due for this booking."}
           </p>
           <div className="actions">
-            <button className="button" disabled={loading} onClick={submit}>
+            <button
+              className="button"
+              disabled={loading || promoBusy}
+              onClick={submit}
+            >
               {loading
                 ? "Reserving…"
                 : (currentCoupon?.total ?? planTotal(selected)) > 0
@@ -1098,25 +1337,58 @@ export function Booking({
 }
 export function Tracking() {
   const [key, setKey] = useState(""),
-    [result, setResult] = useState<{
-      booking: Receipt;
-      checkout: CheckoutDetails | null;
-      ticket?: {
-        invoice: string;
-        expires: string;
-        state: string;
-        qr: string | null;
-        barcode: string | null;
-      } | null;
-      gatewayState?: string | null;
-      delivery?: DeliveryCapabilities;
-      history: { status: string; created_at: string }[];
-      requests: { kind: string; status: string; created_at: string }[];
-    }>(),
+    [result, setResult] = useState<TrackingResult>(),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false);
   const [activeKey, setActiveKey] = useState("");
+  const [syncVersion, setSyncVersion] = useState(0);
+  const lastSnapshot = useRef("");
+  const active = useRef("");
+  const [snapshotState, setSnapshotState] = useState<string>();
+  useBookingSync(
+    activeKey,
+    async (snapshot, signal) => {
+      const signature = JSON.stringify([
+        snapshot.booking,
+        snapshot.gatewayState,
+        snapshot.acceptingPayment,
+      ]);
+      if (signature === lastSnapshot.current) return;
+      setSnapshotState(snapshot.state);
+      setResult(
+        (current) =>
+          current && {
+            ...current,
+            booking: snapshot.booking,
+            gatewayState: snapshot.gatewayState,
+            checkout: snapshot.acceptingPayment ? current.checkout : null,
+            ticket:
+              snapshot.booking.payment === "received" &&
+              !["cancelled", "rejected", "expired", "no-show"].includes(
+                snapshot.booking.status,
+              )
+                ? current.ticket
+                : current.ticket
+                  ? {
+                      ...current.ticket,
+                      state: "cancelled",
+                      qr: null,
+                      barcode: null,
+                    }
+                  : null,
+          },
+      );
+      const tracked: TrackingResult = await send(
+        { action: "track", key: activeKey },
+        signal,
+      );
+      if (signal.aborted || active.current !== activeKey) return;
+      setResult(tracked);
+      lastSnapshot.current = signature;
+    },
+    syncVersion,
+  );
   const [now, setNow] = useState(0);
   useEffect(() => {
     if (result?.booking.status !== "started") return;
@@ -1137,10 +1409,20 @@ export function Tracking() {
     setBusy(true);
     setError("");
     setResult(undefined);
+    const ref = k.trim().split("#").at(-1) ?? "";
+    active.current = ref;
+    setActiveKey("");
+    setSnapshotState(undefined);
+    lastSnapshot.current = "";
     try {
-      const ref = k.trim().split("#").at(-1) ?? "";
       const tracked = await send({ action: "track", key: ref });
+      if (active.current !== ref) return;
       setResult(tracked);
+      lastSnapshot.current = JSON.stringify([
+        tracked.booking,
+        tracked.gatewayState,
+        Boolean(tracked.checkout),
+      ]);
       if (tracked.ticket?.state === "available") playArenaSound("ticket");
       setActiveKey(ref);
     } catch (e) {
@@ -1150,11 +1432,19 @@ export function Tracking() {
     }
   }
   useEffect(() => {
-    const value = window.location.hash.slice(1);
-    if (value) {
-      setKey(value);
-      void lookup(value);
+    function trackHash() {
+      const value = window.location.hash.slice(1);
+      if (value && active.current !== value) {
+        setKey(value);
+        void lookup(value);
+      }
     }
+    trackHash();
+    window.addEventListener("hashchange", trackHash);
+    return () => {
+      window.removeEventListener("hashchange", trackHash);
+      active.current = "";
+    };
   }, []);
   return (
     <div className="panel booking-panel">
@@ -1184,13 +1474,9 @@ export function Tracking() {
       )}
       {result && (
         <>
+          <BookingStop booking={result.booking} state={snapshotState} />
           <Summary b={result.booking} />
-          {result.gatewayState === "review" && (
-            <p role="status">
-              This payment needs staff review. Contact Escape with your booking
-              reference before paying again.
-            </p>
-          )}
+          <PaymentReview status={result.gatewayState} />
           {result.ticket && (
             <article className="checkout-card digital-ticket">
               <div>
@@ -1309,14 +1595,8 @@ export function Tracking() {
                   checkProvider,
                 })
               }
-              complete={(state) => {
-                if (
-                  state === "verified" ||
-                  state === "review" ||
-                  state === "expired"
-                )
-                  void lookup(activeKey);
-              }}
+              bookingSync
+              complete={() => setSyncVersion((n) => n + 1)}
               submit={async (reference) => {
                 await send({
                   action: "payment",

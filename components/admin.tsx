@@ -1269,6 +1269,14 @@ export function Dashboard({
                   plans={data.packages}
                   busy={busy}
                   save={(value) => request({ action: "coupon", value })}
+                  manage={(id, transition) =>
+                    request({
+                      action: "manage coupon",
+                      id,
+                      transition,
+                      confirmed: true,
+                    })
+                  }
                 />
               )}
               {tab === "Payments" && (
@@ -2063,6 +2071,7 @@ export function Dashboard({
                                 action: "booking",
                                 id: current.id,
                                 status,
+                                expectedPayment: current.payment,
                               });
                           }}
                         >

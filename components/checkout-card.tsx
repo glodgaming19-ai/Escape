@@ -21,6 +21,7 @@ export function CheckoutCard({
   submit,
   check,
   complete,
+  bookingSync = false,
 }: {
   details: CheckoutDetails;
   total: number;
@@ -30,6 +31,7 @@ export function CheckoutCard({
     checkProvider: boolean,
   ) => Promise<{ state: string; checkedAt?: string }>;
   complete?: (state: string) => void;
+  bookingSync?: boolean;
 }) {
   const [now, setNow] = useState(0);
   const [reference, setReference] = useState("");
@@ -61,49 +63,52 @@ export function CheckoutCard({
   const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState("");
   const running = useRef({ local: false, provider: false, terminal: false });
-  const verify = useCallback(async (provider: boolean, manual = false) => {
-    const requests = running.current;
-    const slot = provider ? "provider" : "local";
-    if (requests.terminal) return;
-    if (requests[slot]) {
-      if (manual) setMessage("A provider check is already in progress.");
-      return;
-    }
-    requests[slot] = true;
-    if (manual) {
-      setChecking(true);
-      setMessage("");
-    }
-    try {
-      const next = await callbacks.current.check?.(provider);
-      if (!next || requests.terminal) return;
-      setLastChecked(next.checkedAt ?? new Date().toISOString());
-      if (next.state === "expired") {
-        setState("expired");
-        cue("expired");
+  const verify = useCallback(
+    async (provider: boolean, manual = false) => {
+      const requests = running.current;
+      const slot = provider ? "provider" : "local";
+      if (requests.terminal) return;
+      if (requests[slot]) {
+        if (manual) setMessage("A provider check is already in progress.");
+        return;
+      }
+      requests[slot] = true;
+      if (manual) {
+        setChecking(true);
+        setMessage("");
+      }
+      try {
+        const next = await callbacks.current.check?.(provider);
+        if (!next || requests.terminal) return;
+        setLastChecked(next.checkedAt ?? new Date().toISOString());
+        if (next.state === "expired") {
+          setState("expired");
+          cue("expired");
+          if (manual)
+            setMessage(
+              "The payment window has closed. If money left your account, contact Escape with your booking reference.",
+            );
+        } else if (next.state !== "pending") {
+          requests.terminal = true;
+          setState(next.state);
+          if (!bookingSync || next.state !== "verified") cue(next.state);
+          callbacks.current.complete?.(next.state);
+        } else if (manual)
+          setMessage(
+            "Payment is still being verified. This page will keep checking.",
+          );
+      } catch {
         if (manual)
           setMessage(
-            "The payment window has closed. If money left your account, contact Escape with your booking reference.",
+            "Still waiting for the payment provider. Try again in a few seconds.",
           );
-      } else if (next.state !== "pending") {
-        requests.terminal = true;
-        setState(next.state);
-        cue(next.state);
-        callbacks.current.complete?.(next.state);
-      } else if (manual)
-        setMessage(
-          "Payment is still being verified. This page will keep checking.",
-        );
-    } catch {
-      if (manual)
-        setMessage(
-          "Still waiting for the payment provider. Try again in a few seconds.",
-        );
-    } finally {
-      requests[slot] = false;
-      if (manual) setChecking(false);
-    }
-  }, []);
+      } finally {
+        requests[slot] = false;
+        if (manual) setChecking(false);
+      }
+    },
+    [bookingSync],
+  );
   useEffect(() => {
     if (details.mode !== "gateway") return;
     const began = performance.now();
@@ -124,24 +129,30 @@ export function CheckoutCard({
       if (!document.hidden) void verify(true);
       providerTimer = setTimeout(
         fallbackPoll,
-        performance.now() - began < 90_000 ? 5500 : 10_000,
+        bookingSync
+          ? 15000
+          : performance.now() - began < 90_000
+            ? 5500
+            : 10_000,
       );
     }
     const visible = () => {
       if (!document.hidden) {
-        void verify(false);
-        void verify(true);
+        if (!bookingSync) {
+          void verify(false);
+          void verify(true);
+        }
       }
     };
-    timer = setTimeout(localPoll, 1000);
-    providerTimer = setTimeout(fallbackPoll, 5500);
+    if (!bookingSync) timer = setTimeout(localPoll, 1000);
+    providerTimer = setTimeout(fallbackPoll, bookingSync ? 12000 : 5500);
     document.addEventListener("visibilitychange", visible);
     return () => {
       clearTimeout(timer);
       clearTimeout(providerTimer);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [details.mode, details.serverTime, expires, verify]);
+  }, [details.mode, details.serverTime, expires, verify, bookingSync]);
   const remaining = Math.max(0, Math.ceil((Date.parse(expires) - now) / 1000));
   const payable = details.payable ?? total;
   const expired = state === "expired" || (now > 0 && remaining === 0);
@@ -178,6 +189,10 @@ export function CheckoutCard({
         <p role="status">
           Payment reached Escape and needs review. Keep your private booking
           link and contact staff before paying again.
+        </p>
+      ) : ["cancelled", "rejected", "refunded", "no-show"].includes(state) ? (
+        <p role="status">
+          This checkout has closed. Please do not make a payment.
         </p>
       ) : expired ? (
         <div>
@@ -311,7 +326,7 @@ export function CheckoutCard({
       <p className="checkout-foot">
         <ShieldCheck size={16} />{" "}
         {details.mode === "gateway"
-          ? "Your invoice and ticket unlock after FamGateway verifies the transfer."
+          ? "Your invoice and ticket unlock after Escape verifies your payment."
           : "Escape confirms your booking after checking the received transfer."}
       </p>
     </section>

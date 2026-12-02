@@ -1,3 +1,4 @@
+import { contactRequired } from "../../../lib/booking-promo";
 import { availabilityMessage } from "../../../lib/availability";
 import { phone } from "../../../lib/customer-details";
 import { recordOperation } from "../../../lib/operation-diagnostics";
@@ -475,7 +476,7 @@ export async function GET(req: NextRequest) {
     }),
   );
   const queries = {
-    coupons: client.from("coupons").select("*").order("id"),
+    coupons: client.rpc("arena_coupon_catalog"),
     gateway: gateway(),
     tickets: client
       .from("gaming_tickets")
@@ -750,6 +751,40 @@ export async function POST(req: NextRequest) {
         ? out({ tracking: "/pay-extension#" + key })
         : fail(checkout.message, 503);
     }
+    case "manage coupon": {
+      const p = z
+        .object({
+          id: z.string().regex(/^[A-Z0-9-]{3,24}$/),
+          transition: z.enum([
+            "activate",
+            "deactivate",
+            "archive",
+            "restore",
+            "delete",
+          ]),
+          confirmed: z.literal(true),
+        })
+        .safeParse(body);
+      if (!p.success) return fail("Choose and confirm a promo action.");
+      const { error } = await client.rpc("arena_manage_coupon", {
+        p_code: p.data.id,
+        p_action: p.data.transition,
+        p_actor: user.id,
+      });
+      if (error?.code === "P1601")
+        return fail(
+          "This promo is referenced by booking history. Archive it instead.",
+          409,
+        );
+      if (error?.code === "P1602")
+        return fail(
+          "Restore this promo or change its expiry before activating it.",
+          409,
+        );
+      return error
+        ? fail("Could not change this promo code.", 409)
+        : out({ ok: true });
+    }
     case "coupon": {
       const p = z
         .object({
@@ -997,6 +1032,9 @@ export async function POST(req: NextRequest) {
             "refunded",
           ]),
           start: iso.optional(),
+          expectedPayment: z
+            .enum(["unpaid", "received", "refunded"])
+            .optional(),
         })
         .safeParse(body);
       if (!b.success || (b.data.status === "rescheduled" && !b.data.start))
@@ -1027,17 +1065,19 @@ export async function POST(req: NextRequest) {
             )
           : out({ ok: true });
       }
-      const r = await client.rpc("arena_admin_booking", {
+      const r = await client.rpc("arena_staff_booking_change", {
         p_id: v.id,
         p_action: v.status,
         p_actor: user.id,
-        p_start: v.start ?? null,
+        p_expected_payment: v.expectedPayment ?? null,
       });
       return r.error
         ? fail(
-            r.error.code === "23P01"
-              ? "The requested time overlaps another reservation."
-              : "That action is unavailable for this booking.",
+            r.error.code === "P1605"
+              ? "The payment changed while you were editing. Refresh the booking before deciding how to handle it."
+              : r.error.code === "23P01"
+                ? "The requested time overlaps another reservation."
+                : "That action is unavailable for this booking.",
             409,
           )
         : out({ ok: true });
@@ -1258,14 +1298,20 @@ export async function POST(req: NextRequest) {
         .object({
           name: text(100),
           email: z
-            .union([z.string().trim().email().max(254), z.literal("")])
+            .string()
+            .trim()
+            .pipe(z.union([z.string().email().max(254), z.literal("")]))
             .optional(),
           phone: z
-            .union([phone, z.literal("").transform(() => null)])
+            .string()
+            .trim()
+            .pipe(z.union([phone, z.literal("").transform(() => null)]))
             .nullable()
             .optional(),
           whatsapp: z
-            .union([phone, z.literal("").transform(() => null)])
+            .string()
+            .trim()
+            .pipe(z.union([phone, z.literal("").transform(() => null)]))
             .nullable()
             .optional(),
           plan: text(48),
@@ -1276,6 +1322,7 @@ export async function POST(req: NextRequest) {
           delivery: z
             .enum(["email", "whatsapp", "both", "in_person"])
             .default("in_person"),
+          deliveryConsent: z.boolean().optional(),
           method: z
             .enum([
               "later",
@@ -1352,6 +1399,15 @@ export async function POST(req: NextRequest) {
         );
       }
       const v = b.data;
+      if (!v.email && !v.phone)
+        return reject(
+          "form validation",
+          "customer contact required",
+          contactRequired,
+          "contact",
+          undefined,
+          400,
+        );
       if (v.overrideReason && !v.overrideConfirmed)
         return reject(
           "form validation",
@@ -1419,13 +1475,25 @@ export async function POST(req: NextRequest) {
           utr: v.method === "upi" ? v.utr : null,
           reference: ref,
           hash: createHash("sha256").update(key).digest("hex"),
-          automated: true,
+          automated: v.deliveryConsent === true,
         },
         p_actor: user.id,
       });
       const booking = Array.isArray(data) ? data[0] : data;
       if (error || !booking) {
         const issues: Record<string, [string, string, string, string?]> = {
+          P1606: [
+            "booking validation",
+            "customer contact required",
+            contactRequired,
+            "contact",
+          ],
+          P1607: [
+            "booking validation",
+            "invalid email",
+            "Enter a valid email address.",
+            "email",
+          ],
           P1401: [
             "package lookup",
             "package inactive",

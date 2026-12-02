@@ -10,6 +10,7 @@ import {
 } from "../lib/availability";
 import { RentalTimeFields } from "./rental-times";
 import { ist, money, planTotal, settings, type Plan } from "../lib/content";
+import { contactRequired } from "../lib/booking-promo";
 import { phone } from "../lib/customer-details";
 
 type Created = {
@@ -284,6 +285,13 @@ export function ManualBooking({
             event.preventDefault();
             if (!slot || saving) return;
             const f = new FormData(event.currentTarget);
+            if (!mobile.trim() && !String(f.get("email") ?? "").trim()) {
+              setError({ field: "contact", error: contactRequired });
+              event.currentTarget
+                .querySelector<HTMLInputElement>("[name=phone]")
+                ?.focus();
+              return;
+            }
             if (
               override &&
               !window.confirm(
@@ -310,6 +318,7 @@ export function ManualBooking({
                   email: f.get("email") || undefined,
                   phone: mobile || null,
                   whatsapp: whatsapp || null,
+                  deliveryConsent: f.get("deliveryConsent") === "on",
                   delivery,
                   method,
                   received: fullPayment
@@ -596,6 +605,14 @@ export function ManualBooking({
                   onChange={(e) => setWhatsapp(e.target.value)}
                 />
                 {fieldError("whatsapp")}
+              </label>
+            )}
+            {fieldError("contact")}
+            {delivery !== "in_person" && (
+              <label className="check">
+                <input type="checkbox" name="deliveryConsent" />
+                The customer agreed to receive their ticket via the selected
+                channel.
               </label>
             )}
             <label>

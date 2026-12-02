@@ -17,7 +17,10 @@ test("rental availability, equipment, custody and protected checkout holds", asy
     const files = (await readdir(migrations))
       .filter((name) => name.endsWith(".sql"))
       .sort();
-    for (const file of files.slice(0, -1))
+    const migration15 = files.findIndex((file) =>
+      file.endsWith("_rental_availability.sql"),
+    );
+    for (const file of files.slice(0, migration15))
       await db.exec(await readFile(new URL(file, migrations), "utf8"));
     const { dates } = await row(
       `select array_agg(((now() at time zone 'Asia/Kolkata')::date+n)::text) dates from generate_series(0,10) n`,
@@ -59,7 +62,9 @@ test("rental availability, equipment, custody and protected checkout holds", asy
       "select * from arena_book('minecraft',$1,'Legacy Player','legacy@example.test','','','legacy-key','LEGACY-KEEP',true,5000)",
       [clock(first, "13:45")],
     );
-    await db.exec(await readFile(new URL(files.at(-1), migrations), "utf8"));
+    await db.exec(
+      await readFile(new URL(files[migration15], migrations), "utf8"),
+    );
 
     assert.deepEqual(
       await row(

@@ -114,7 +114,9 @@ export async function localFetch(
         keys.map((key, i) => identifier(key) + " => $" + (i + 1)).join(", ") +
         ")";
       const values = Object.values(args);
-      if (fn === "arena_availability_calendar") {
+      if (
+        ["arena_availability_calendar", "arena_coupon_catalog"].includes(fn)
+      ) {
         const { rows } = await db.query<{ data: unknown }>(
           "select " + call + " as data",
           values,
