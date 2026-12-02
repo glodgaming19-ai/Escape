@@ -117,15 +117,7 @@ body {
   background: #070b14;
 }
 .premium-hero::after {
-  background:
-    linear-gradient(90deg, #050913 2%, #080e1ce8 24%, #070b165a 60%, #0b122427),
-    linear-gradient(
-      0deg,
-      #080f1d 0%,
-      transparent 29%,
-      transparent 80%,
-      #070c17a0
-    );
+  content: none;
 }
 .premium-hero .hero-inner {
   display: grid;
@@ -191,13 +183,6 @@ body {
   align-items: center;
   gap: 8px;
   margin-top: 12px;
-}
-.hero-light {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: radial-gradient(ellipse at 76% 29%, #477aff29, transparent 44%);
-  pointer-events: none;
 }
 .home-platforms {
   padding-block: clamp(35px, 6vw, 78px);
@@ -765,19 +750,6 @@ body {
 .pointer-halo.active {
   opacity: 1;
 }
-.v2-price-card.pointer-light::before,
-.platform-card.pointer-light::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-  background: radial-gradient(
-    circle at var(--spot-x) var(--spot-y),
-    #60cdff32,
-    transparent 140px
-  );
-}
 .reading-progress {
   display: none;
 }
@@ -885,18 +857,6 @@ body {
     padding: 95px 0 34px;
     gap: 25px;
   }
-  .premium-hero .hero-art img {
-    object-position: center 20%;
-  }
-  .premium-hero::after {
-    background: linear-gradient(
-      0deg,
-      #080f1e 2%,
-      #080f1eea 22%,
-      #080f1e45 84%,
-      #080f1e6f
-    );
-  }
   .premium-hero h1 {
     font-size: clamp(2.65rem, 10vw, 4.4rem);
   }
@@ -987,42 +947,19 @@ body {
 .checkout-expired h4 {
   margin: 0.45rem 0;
 }
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) and (min-width: 850px) {
-    .hero-light::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      background: radial-gradient(
-        ellipse at 68% 50%,
-        #6653ff28,
-        transparent 54%
-      );
-      animation: arena-light-parallax linear both;
-      animation-timeline: view();
-      animation-range: exit 0% exit 100%;
-    }
-  }
-}
-@keyframes arena-light-parallax {
-  from {
-    translate: 0 0;
-  }
-  to {
-    translate: 0 70px;
-  }
-}
-
 .arena-public .platform-card {
   min-height: clamp(240px, 31vw, 360px);
   border-radius: 22px;
   padding: clamp(20px, 3vw, 37px);
 }
 .arena-public .platform-card::before {
-  background:
-    linear-gradient(0deg, #070d1fea, transparent 88%),
-    linear-gradient(90deg, #101a30b0, transparent 90%);
+  content: none;
+}
+.arena-public .platform-card > div {
+  max-width: 100%;
+  padding: 12px clamp(12px, 2vw, 22px);
+  border-radius: 12px;
+  background: #0b1325ed;
 }
 .arena-public .platform-card h3 {
   font-size: clamp(27px, 4vw, 50px);
@@ -1054,20 +991,19 @@ body {
 .escape-hero .hero-art img {
   object-position: 65% center;
 }
-.escape-hero::after {
-  background:
-    linear-gradient(90deg, #070914 3%, #0a0920ed 24%, #100b285c 61%, #120b2828),
-    linear-gradient(
-      0deg,
-      #090b18 0%,
-      transparent 25%,
-      transparent 76%,
-      #0b081b78 100%
-    );
-}
 .escape-hero .hero-copy {
   position: relative;
+  isolation: isolate;
   z-index: 2;
+}
+.escape-hero .hero-copy::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -22px -12px -22px -34px;
+  background: linear-gradient(90deg, #090c1ae8, #090c1acc 60%, transparent);
+  mask-image: linear-gradient(0deg, transparent, #000 12%, #000 88%, transparent);
+  pointer-events: none;
 }
 .escape-hero h1 {
   font-size: clamp(3.1rem, 7.2vw, 7.15rem);
@@ -1093,40 +1029,22 @@ body {
   border-color: #9c73d3;
   color: #efe1ff;
 }
-.hero-beam {
-  pointer-events: none;
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-  background: radial-gradient(ellipse at 75% 48%, #bf55ff22, transparent 57%);
-  opacity: 0.63;
-}
-.escape-hero.pointer-light .hero-beam {
-  background: radial-gradient(
-    410px circle at var(--spot-x) var(--spot-y),
-    #7a73ff30,
-    transparent
-  );
- .route-loading {
+.route-loading {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
+  inset: 0 0 auto;
   z-index: 70;
-  padding: 10px max(16px, calc((100vw - 1280px) / 2));
-  background: linear-gradient(110deg, #070c1cf2, #151033f2);
+  pointer-events: none;
+  padding: 10px max(16px, calc((100% - 1280px) / 2));
+  background: linear-gradient(110deg, #070c1cfa, #151033fa);
   border-bottom: 1px solid #3c5385;
-  backdrop-filter: blur(16px);
-  box-shadow: 0 12px 34px #030614b8;
-  animation: escape-enter 0.25s cubic-bezier(0.16, 0.84, 0.24, 1) both;
+  box-shadow: 0 8px 24px #03061480;
 }
-
 .route-loading-inner {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) min(190px, 28vw);
   align-items: center;
   gap: 14px;
 }
-
 .route-loading-emblem {
   position: relative;
   width: 44px;
@@ -1136,23 +1054,27 @@ body {
   place-items: center;
   background: linear-gradient(145deg, #162447, #241645);
   border: 1px solid #59d7ff77;
-  box-shadow: 0 0 20px #4be0ff33;
-  flex-shrink: 0;
 }
-
+.route-loading-emblem::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid #657bb859;
+  border-top-color: #75ecff;
+  border-right-color: #a98bff;
+  border-radius: 50%;
+}
 .route-loading-emblem img {
   display: block;
   width: 28px;
   height: 28px;
   object-fit: contain;
 }
-
 .route-loading-copy {
   display: grid;
   gap: 1px;
   min-width: 0;
 }
-
 .route-loading-copy strong {
   font-family: "Space Grotesk Variable", "Inter Variable", sans-serif;
   font-size: 11px;
@@ -1160,40 +1082,62 @@ body {
   letter-spacing: 0.14em;
   color: #7eeeff;
 }
-
 .route-loading-copy span {
   font-size: 13px;
   color: #dce6fa;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-
 .route-loading-track {
-  margin-left: auto;
-  width: min(190px, 34vw);
   height: 4px;
   border-radius: 999px;
-  background: #1b2847;
+  background: #263759;
   overflow: hidden;
 }
-
-.route-loading-track i {
+.route-loading-track > span {
   display: block;
-  width: 100%;
+  width: 40%;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #42ebff, #9b7aff, #ff64b4, #42ebff);
-  background-size: 200% 100%;
-  animation: skeleton-sweep 1.1s linear infinite;
+  background: linear-gradient(90deg, #42ebff, #9b7aff 65%, #ff64b4);
+  transform: translateX(75%);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .route-loading,
-  .route-loading-track i {
-    animation: none !important;
+@media (max-width: 480px) {
+  .route-loading-inner {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+  .route-loading-track {
+    grid-column: 1 / -1;
   }
 }
+@keyframes escape-loading-in {
+  from {
+    opacity: 0.65;
+    transform: translateY(-8px);
+  }
+}
+@keyframes escape-loading-orbit {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes escape-loading-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .route-loading {
+    animation: escape-loading-in 180ms ease-out both;
+  }
+  .route-loading-emblem::before {
+    animation: escape-loading-orbit 1.6s linear infinite;
+  }
+  .route-loading-track > span {
+    animation: escape-loading-progress 1.25s ease-in-out infinite;
+  }
 }
 .pointer-ripple {
   position: fixed;
@@ -1290,14 +1234,14 @@ body {
   object-fit: cover;
 }
 .featured-carousel .slide::before {
-  z-index: -1;
-  background:
-    linear-gradient(90deg, #0a0d20f7 1%, #130f2dd2 38%, #1a103f22 90%),
-    linear-gradient(0deg, #080c1d 0%, transparent 72%);
+  content: none;
 }
 .featured-carousel .slide-copy {
-  padding: clamp(20px, 4vw, 60px);
-  max-width: 690px;
+  margin: clamp(12px, 3vw, 34px);
+  padding: clamp(14px, 2vw, 26px);
+  max-width: min(590px, 100%);
+  border-radius: 14px;
+  background: #0b1024ed;
 }
 .featured-carousel .slide-copy h3 {
   font-size: clamp(25px, 4.8vw, 60px);
@@ -1708,11 +1652,9 @@ body {
 }
 @keyframes escape-image {
   from {
-    opacity: 0.42;
-    scale: 1.07;
+    scale: 1.045;
   }
   to {
-    opacity: 1;
     scale: 1;
   }
 }
@@ -1736,20 +1678,6 @@ body {
     opacity: 1;
     clip-path: inset(0);
     scale: 1;
-  }
-}
-@keyframes escape-beam {
-  from {
-    scale: 1;
-    opacity: 0.51;
-  }
-  50% {
-    scale: 1.055;
-    opacity: 0.86;
-  }
-  to {
-    scale: 1;
-    opacity: 0.63;
   }
 }
 @keyframes escape-ring {
@@ -1825,9 +1753,6 @@ body {
   .escape-hero[data-motion-played] .hero-count {
     animation-delay: 0.88s;
   }
-  .escape-hero[data-motion-played] .hero-beam {
-    animation: escape-beam 7.5s 1s ease-in-out 2 both;
-  }
   .arena-public .page-head .wrap[data-motion-played],
   .ops-workspace-title[data-motion-played],
   .health-dashboard [data-motion-played] {
@@ -1842,9 +1767,6 @@ body {
   .arena-public
     :is(
       [data-motion="reveal"],
-      .v2-price-card,
-      .platform-card,
-      .event-grid > article,
       .feature-grid > div,
       .pricing-custom,
       .contact-grid > div
@@ -1852,7 +1774,12 @@ body {
     animation: escape-enter 0.73s calc(var(--motion-order, 0) * 96ms)
       cubic-bezier(0.18, 0.8, 0.24, 1) both;
   }
-  .arena-public .v2-price-card[data-motion-played] {
+  .arena-public .v2-price-card[data-motion-played] .v2-price-copy,
+  .arena-public .platform-card[data-motion-played] > div,
+  .arena-public .event-grid > article[data-motion-played] > :not(img) {
+    animation: escape-enter 0.64s cubic-bezier(0.18, 0.8, 0.24, 1) both;
+  }
+  .arena-public .v2-price-card[data-motion-played] .v2-price-copy {
     animation-delay: calc(mod(var(--card-order, 0), 4) * 95ms);
   }
   .featured-carousel[data-motion-played] .slide-copy {
@@ -1928,34 +1855,44 @@ body {
     max-width: none;
   }
 }
-@media (max-width: 700px) {
-  .escape-hero .hero-inner {
+@media (max-width: 760px) {
+  .escape-hero {
     min-height: 0;
-    padding-top: clamp(95px, 16vh, 148px);
-    align-items: start;
+  }
+  .escape-hero .hero-art {
+    display: block;
+    position: relative;
+    z-index: auto;
+    height: auto;
+    aspect-ratio: 1.14;
+    overflow: hidden;
+  }
+  .escape-hero .hero-art::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 42px;
+    background: linear-gradient(transparent, #0b091a);
   }
   .escape-hero .hero-art img {
-    object-position: center 32%;
+    object-position: center 49%;
   }
-  .escape-hero::after {
-    background:
-      linear-gradient(
-        0deg,
-        #090b19 2%,
-        #0c1024e9 27%,
-        #190e3347 74%,
-        #0c0a264f
-      ),
-      linear-gradient(90deg, #0e0a27a9, transparent 76%);
+  .escape-hero .hero-inner {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    margin-top: -19px;
+    padding-top: 0;
+    align-items: start;
+  }
+  .escape-hero .hero-copy::before {
+    content: none;
   }
   .escape-hero h1 {
     font-size: clamp(2.55rem, 9.5vw, 4.4rem);
   }
   .featured-carousel .slide {
     min-height: 360px;
-  }
-  .featured-carousel .slide::before {
-    background: linear-gradient(0deg, #090d20 2%, #12102bcf 31%, #110e2112 87%);
   }
   .tracking-portal .ticket-codes {
     margin: 0 12px 12px;

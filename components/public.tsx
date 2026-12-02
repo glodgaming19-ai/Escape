@@ -461,8 +461,6 @@ export function Home({ data }: { data: Arena }) {
             />
           )}
         </picture>
-        <div className="hero-light" aria-hidden="true" />
-        <div className="hero-beam" aria-hidden="true" />
         <div className="wrap hero-inner">
           <div className="hero-copy">
             <div className="festival">

@@ -2457,23 +2457,6 @@ progress {
     linear-gradient(115deg, #121e3b, #101329 76%);
 }
 .hero-line { display:block; }
-.route-loading {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: #d8e7ff;
-  padding: 8px max(16px, calc((100vw - 1280px) / 2));
-  background: #131c32;
-  font-size: 12px;
-}
-.route-loading i {
-  width: min(130px, 36vw);
-  height: 3px;
-  border-radius: 8px;
-  background: linear-gradient(90deg, #202b44, #61ddfa, #b391ff, #202b44);
-  background-size: 200%;
-  animation: skeleton-sweep 1.2s linear infinite;
-}
 .audio-control {
   position: relative;
   flex: none;
@@ -2533,7 +2516,6 @@ progress {
   .scan-sweep::after,
   .scan-result,
   .audio-panel,
-  .route-loading i,
   .admin-nav-item[aria-current]::before {
     animation: none !important;
   }
@@ -2554,21 +2536,6 @@ progress {
   max-height: 90dvh;
   overflow: auto;
 }
-.route-loading img {
-  animation: escape-loading-logo 1s ease-in-out infinite alternate;
-}
-@keyframes escape-loading-logo {
-  to {
-    filter: drop-shadow(0 0 10px #7fe8fa);
-    transform: scale(1.12);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .route-loading img {
-    animation: none;
-  }
-}
-
 .manual-ticket-preview {
   max-width: min(100%, 550px);
   height: auto;

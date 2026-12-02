@@ -109,7 +109,6 @@ export function PageMotion() {
     )
       return;
     let frame = 0;
-    let lit: HTMLElement | null = null;
     let glowing: HTMLElement | null = null;
     let animation: Animation | undefined;
     const permitted = (e: PointerEvent) => {
@@ -126,9 +125,7 @@ export function PageMotion() {
     function hide() {
       cancelAnimationFrame(frame);
       cursor!.classList.remove("active");
-      lit?.classList.remove("pointer-light");
       glowing?.classList.remove("magnetic-light");
-      lit = null;
       glowing = null;
     }
     function move(e: PointerEvent) {
@@ -142,22 +139,14 @@ export function PageMotion() {
         cursor!.style.transform =
           "translate3d(" + e.clientX + "px," + e.clientY + "px,0)";
         cursor!.classList.add("active");
-        const card = target.closest<HTMLElement>(
-          ".v2-price-card,.platform-card,.escape-hero",
-        );
         const button = target.closest<HTMLElement>("[data-magnetic]");
-        if (card !== lit) lit?.classList.remove("pointer-light");
         if (button !== glowing) glowing?.classList.remove("magnetic-light");
-        lit = card;
         glowing = button;
-        for (const item of [card, button]) {
-          if (!item) continue;
-          const bounds = item.getBoundingClientRect();
-          item.style.setProperty("--spot-x", e.clientX - bounds.left + "px");
-          item.style.setProperty("--spot-y", e.clientY - bounds.top + "px");
-        }
-        card?.classList.add("pointer-light");
-        button?.classList.add("magnetic-light");
+        if (!button) return;
+        const bounds = button.getBoundingClientRect();
+        button.style.setProperty("--spot-x", e.clientX - bounds.left + "px");
+        button.style.setProperty("--spot-y", e.clientY - bounds.top + "px");
+        button.classList.add("magnetic-light");
       });
     }
     function click(e: PointerEvent) {
