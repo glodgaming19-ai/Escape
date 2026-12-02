@@ -1,6 +1,9 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { BookingConfirmation, BookingSchedule } from "./booking-confirmation";
+import { passArtwork } from "../lib/payment-display";
+import { TriangleAlert } from "lucide-react";
 import {
   availabilityMessage,
   calendarStatus,
@@ -39,6 +42,13 @@ type Receipt = {
   name: string;
   plan_name: string;
   plan_id?: string | null;
+  platform?: string;
+  base_price?: number;
+  discount?: number;
+  additional_charges?: number;
+  offline_method?: string | null;
+  payment_provider?: string;
+  paid_amount?: number;
   checkout_replaced?: boolean;
   booking_mode?: "session" | "rental";
   minutes: number;
@@ -59,11 +69,11 @@ type Receipt = {
 };
 type DeliveryCapabilities = { email: boolean; whatsapp: boolean };
 
-async function saveInvoice(key: string, file: string) {
+async function saveInvoice(key: string, file: string, action = "invoice") {
   const response = await fetch("/api/arena", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "invoice", key }),
+    body: JSON.stringify({ action, key }),
   });
   if (!response.ok)
     throw Error("Could not download your invoice. Try again in a moment.");
@@ -94,7 +104,12 @@ function TicketDelivery({
   const whatsapp = choice === "whatsapp" || choice === "both";
   return (
     <div className="ticket-delivery">
-      <h3>Your ticket link</h3>
+      <h3>Private ticket link</h3>
+      {!email && !whatsapp && (
+        <p>
+          Use this link at the front desk or download a copy of your ticket.
+        </p>
+      )}
       {email && (
         <p>
           <Mail size={16} />{" "}
@@ -126,7 +141,7 @@ function TicketDelivery({
         >
           <Copy size={16} /> Copy private link
         </button>
-        {whatsapp && !capabilities?.whatsapp && link && (
+        {link && (
           <a
             className="button secondary"
             href={"https://wa.me/?text=" + encodeURIComponent(link)}
@@ -265,7 +280,8 @@ function BookingStop({ booking, state }: { booking: Receipt; state?: string }) {
           ? "Booking Expired"
           : "Booking Closed";
   return (
-    <section className="panel stack" role="status">
+    <section className="payment-stop panel stack" role="status">
+      <TriangleAlert className="warning-emblem" size={32} aria-hidden="true" />
       <h2>{title}</h2>
       <p>
         {cancelled && !booking.checkout_replaced
@@ -458,8 +474,10 @@ export function Booking({
   const confirmed = receipt?.booking.payment === "received";
   useEffect(() => {
     if (confirmed) {
-      successHeading.current?.focus();
-      playArenaSound("success");
+      (
+        document.getElementById("booking-confirmed") ?? successHeading.current
+      )?.focus();
+      if (receipt?.booking.total) playArenaSound("success");
     }
   }, [confirmed]);
   const [customer, setCustomer] = useState({
@@ -664,6 +682,39 @@ export function Booking({
       setLoading(false);
     }
   }
+  if (
+    receipt &&
+    receipt.booking.payment === "received" &&
+    !["cancelled", "expired", "rejected", "no-show"].includes(
+      receipt.booking.status,
+    )
+  )
+    return (
+      <div className="booking-confirmed-page">
+        <BookingConfirmation
+          key={receipt.booking.reference}
+          booking={receipt.booking}
+          trackingKey={receipt.key}
+          invoice={() =>
+            void saveInvoice(receipt.key, receipt.booking.reference).catch(
+              (e) => setError(e.message),
+            )
+          }
+        >
+          <TicketDelivery
+            booking={receipt.booking}
+            trackingKey={receipt.key}
+            capabilities={receipt.delivery}
+          />
+        </BookingConfirmation>
+        <PaymentReview status={receipt.gatewayState} />
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+      </div>
+    );
   if (receipt)
     return (
       <div
@@ -1478,23 +1529,31 @@ export function Tracking() {
           <Summary b={result.booking} />
           <PaymentReview status={result.gatewayState} />
           {result.ticket && (
-            <article className="checkout-card digital-ticket">
-              <div>
+            <article className="checkout-card digital-ticket premium-ticket">
+              <div className="ticket-cover">
+                <img
+                  src={passArtwork(
+                    result.booking.plan_id,
+                    result.booking.platform,
+                  )}
+                  alt=""
+                  width={640}
+                  height={360}
+                  loading="lazy"
+                />
+              </div>
+              <div className="ticket-description">
                 <span className="eyebrow">ESCAPE GAMING ARENA</span>
                 <h3>
                   {result.booking.booking_mode === "rental"
                     ? "Take-Home PS5 Pickup Ticket"
                     : "Digital Gaming Ticket"}
                 </h3>
-                {result.booking.booking_mode === "rental" && (
-                  <dl className="summary">
-                    <RentalTimeFields
-                      start={result.booking.starts_at}
-                      end={result.booking.ends_at}
-                      minutes={result.booking.minutes}
-                    />
-                  </dl>
-                )}
+                <p>
+                  <strong>{result.booking.plan_name}</strong> ·{" "}
+                  {result.booking.name}
+                </p>
+                <BookingSchedule booking={result.booking} />
                 <p>Invoice {result.ticket.invoice}</p>
                 <p>
                   Valid until {ist(result.ticket.expires)} IST ·{" "}
@@ -1513,6 +1572,20 @@ export function Tracking() {
                 >
                   Download PDF Invoice
                 </button>
+                {result.ticket.state === "available" && (
+                  <button
+                    className="button secondary"
+                    onClick={() =>
+                      void saveInvoice(
+                        activeKey,
+                        result.booking.reference + "-ticket",
+                        "ticket pdf",
+                      ).catch((e) => setError(e.message))
+                    }
+                  >
+                    Download Gaming Ticket
+                  </button>
+                )}
                 {result.ticket.qr && (
                   <a
                     className="button secondary"

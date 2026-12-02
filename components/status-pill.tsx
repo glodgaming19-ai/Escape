@@ -3,7 +3,17 @@ const tones: Record<string, string> = {
   received: "positive",
   verified: "positive",
   confirmed: "positive",
-  ready: "positive",
+  ready: "cyan",
+  "ready for pickup": "cyan",
+  "rental active": "live",
+  "return due": "warning",
+  overdue: "orange",
+  returned: "positive",
+  expired: "muted-red",
+  "pending payment": "warning",
+  "active session": "positive",
+  "accepted by provider": "positive",
+  "no payment required": "positive",
   activated: "positive",
   valid: "positive",
   active: "positive",
@@ -30,25 +40,26 @@ const tones: Record<string, string> = {
   finishing: "warning",
   "under review": "review",
   review: "review",
-  refunded: "warning",
+  refunded: "orange",
   "limited data": "warning",
   "gateway setup required": "warning",
   "check availability": "positive",
   unavailable: "muted",
-  started: "live",
+  started: "positive",
   rescheduled: "live",
 };
 const labels: Record<string, string> = {
   received: "Paid",
-  started: "Live",
+  started: "Active session",
   outside_window: "Outside time window",
   wrong_time: "Outside time window",
   resource_unavailable: "Display unavailable",
 };
 export function StatusPill({ value }: { value: string }) {
+  const key = value.trim().toLowerCase();
   return (
-    <span className={"status-chip tone-" + (tones[value] ?? "muted")}>
-      {labels[value] ?? value.replaceAll("_", " ")}
+    <span className={"status-chip tone-" + (tones[key] ?? "muted")}>
+      {labels[key] ?? value.replaceAll("_", " ")}
     </span>
   );
 }

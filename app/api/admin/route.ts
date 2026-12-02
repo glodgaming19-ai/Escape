@@ -7,7 +7,7 @@ import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { admin, authClient, sessionCookie } from "../../../lib/admin";
-import { db, configured, localMode } from "../../../lib/db";
+import { content, db, configured, localMode } from "../../../lib/db";
 import { localSignIn } from "../../../lib/local-data";
 import {
   checkGatewayStatus,
@@ -22,7 +22,12 @@ import { initializeGatewayCheckout } from "../../../lib/checkout";
 import { orderId } from "../../../lib/famgateway-protocol";
 import { pushPublicKey, trustedPushEndpoint } from "../../../lib/alerts";
 import { allowedOrigin } from "../../../lib/request-origin";
-import { invoicePdf, ticketBarcode } from "../../../lib/tickets";
+import {
+  admissionAvailable,
+  admissionPdf,
+  invoicePdf,
+  ticketBarcode,
+} from "../../../lib/tickets";
 import { ticketScanCode } from "../../../lib/ticket-barcode";
 import {
   deliveryCapabilities,
@@ -191,6 +196,7 @@ const bookingFields =
 const gatewayFields =
   "order_id,booking_id,amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose";
 
+let lastSuccessfulHealthCheck: string | null = null;
 let healthRequest: { at: number; result: Promise<unknown> } | undefined;
 export async function GET(req: NextRequest) {
   const user = await admin();
@@ -202,15 +208,50 @@ export async function GET(req: NextRequest) {
         at: Date.now(),
         result: (async () => {
           const start = performance.now();
-          const { data, error } = await client.rpc(
-            "arena_infrastructure_health",
-          );
-          if (error) logAdminRead("infrastructure health", error.code);
+          const metricsRequest = client
+            .rpc("arena_infrastructure_health")
+            .then((result) => ({
+              ...result,
+              responseMs: Math.round(performance.now() - start),
+            }));
+          const [metrics, monitoring] = await Promise.all([
+            metricsRequest,
+            client.rpc("arena_monitoring_summary"),
+          ]);
+          if (metrics.error)
+            logAdminRead("infrastructure health", metrics.error.code);
+          else lastSuccessfulHealthCheck = new Date().toISOString();
+          if (monitoring.error)
+            logAdminRead("monitoring evidence", monitoring.error.code);
+          const gateway = safeGatewaySettings();
+          let reachable: boolean | null = null;
+          if (gateway.configured) {
+            try {
+              const probe = await fetch("https://famgateway.in/status.php", {
+                signal: AbortSignal.timeout(3300),
+                redirect: "error",
+                cache: "no-store",
+              });
+              reachable = probe.ok;
+              void probe.body?.cancel().catch(() => {});
+            } catch {
+              reachable = false;
+            }
+          }
+          const sha = process.env.VERCEL_GIT_COMMIT_SHA;
           return {
-            metrics: error ? null : data,
+            metrics: metrics.error ? null : metrics.data,
+            monitoring: monitoring.error ? null : monitoring.data,
             checkedAt: new Date().toISOString(),
-            responseMs: Math.round(performance.now() - start),
-            gateway: safeGatewaySettings(),
+            lastSuccessfulCheck: lastSuccessfulHealthCheck,
+            responseMs: metrics.responseMs,
+            version:
+              sha && /^[a-f0-9]{7,64}$/i.test(sha) ? sha.slice(0, 8) : null,
+            gateway: {
+              configured: gateway.configured,
+              liveEnabled: gateway.liveEnabled,
+              reachable,
+            },
             schedulerConfigured: Boolean(process.env.CRON_SECRET),
             delivery: deliveryCapabilities(),
           };
@@ -334,7 +375,11 @@ export async function GET(req: NextRequest) {
       ).data;
     const tracking = matching ? "/track#" + privateKey : null;
     const document = req.nextUrl.searchParams.get("document");
-    if (document === "invoice" || document === "ticket") {
+    if (
+      document === "invoice" ||
+      document === "ticket" ||
+      document === "ticket-pdf"
+    ) {
       const { data: ticket, error: ticketError } = await client
         .from("gaming_tickets")
         .select("invoice_number,code,issued_at,expires_at,redeemed_at")
@@ -346,16 +391,20 @@ export async function GET(req: NextRequest) {
       }
       if (!ticket || !["received", "refunded"].includes(booking.payment))
         return fail("An invoice is available after payment is verified.", 404);
-      if (document === "ticket") {
-        if (
-          ticket.redeemed_at ||
-          Date.parse(ticket.expires_at) <= Date.now() ||
-          booking.payment !== "received" ||
-          ["cancelled", "rejected", "expired", "no-show"].includes(
-            booking.status,
-          )
-        )
+      if (document === "ticket" || document === "ticket-pdf") {
+        if (!admissionAvailable(booking, ticket))
           return fail("This ticket is no longer available for check-in.", 409);
+        if (document === "ticket-pdf") {
+          const pdf = await admissionPdf(booking, ticket);
+          return new Response(new Uint8Array(pdf).buffer, {
+            headers: {
+              "Content-Type": "application/pdf",
+              "Content-Disposition":
+                'attachment; filename="' + booking.reference + '-ticket.pdf"',
+              "Cache-Control": "no-store",
+            },
+          });
+        }
         return out({
           barcode: await ticketBarcode(ticket.code),
           expires: ticket.expires_at,
@@ -375,10 +424,12 @@ export async function GET(req: NextRequest) {
           sum + (order.payable_amount ?? order.amount) - order.amount,
         0,
       );
+      const business = (await content()).settings;
       const pdf = await invoicePdf(
         { ...booking, offline_method: actualMethod },
         ticket,
         adjustment,
+        business,
       );
       return new Response(new Uint8Array(pdf).buffer, {
         headers: {

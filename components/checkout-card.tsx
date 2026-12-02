@@ -1,7 +1,13 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, CreditCard, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  CheckCircle2,
+  CreditCard,
+  RefreshCw,
+  ShieldCheck,
+  TriangleAlert,
+} from "lucide-react";
 import { money } from "../lib/content";
 import { claimPaymentSilence } from "./arena-audio";
 import { playArenaSound } from "../lib/arena-sound";
@@ -195,7 +201,13 @@ export function CheckoutCard({
           This checkout has closed. Please do not make a payment.
         </p>
       ) : expired ? (
-        <div>
+        <div className="checkout-expired">
+          <TriangleAlert
+            className="warning-emblem"
+            aria-hidden="true"
+            size={27}
+          />
+          <h4>Payment window expired</h4>
           <p role="alert">
             Your payment window expired. If you already paid, contact Escape
             with your booking reference.

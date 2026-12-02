@@ -5,6 +5,7 @@ import { sendAlerts } from "../../../lib/alerts";
 import { configured, db, localMode } from "../../../lib/db";
 export const dynamic = "force-dynamic";
 const digest = (data: string) => createHash("sha256").update(data).digest();
+
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   if (!secret || !configured() || localMode())
@@ -19,23 +20,49 @@ export async function GET(request: Request) {
     )
   )
     return Response.json({ error: "Unauthorized." }, { status: 401 });
+  const start = performance.now();
+  const client = db();
+  let stage = "session tick";
+  async function record(
+    outcome: "success" | "failure",
+    reconciled: number | null,
+  ) {
+    try {
+      const { error } = await client.rpc("arena_record_maintenance", {
+        p_outcome: outcome,
+        p_stage: stage,
+        p_duration: Math.round(performance.now() - start),
+        p_reconciled: reconciled,
+      });
+      if (error) console.warn("Maintenance evidence write failed", error.code);
+    } catch {
+      console.warn("Maintenance evidence write unavailable");
+    }
+  }
   try {
-    const client = db();
-    const session = await client.rpc("arena_session_tick");
-    const holds = await client.rpc("arena_expire_extensions");
-    const checkouts = await client.rpc("arena_expire_checkout");
-    if (session.error || holds.error || checkouts.error)
-      return Response.json({ error: "Maintenance failed." }, { status: 503 });
+    for (const [operation, label] of [
+      ["arena_session_tick", "session tick"],
+      ["arena_expire_extensions", "extension expiry"],
+      ["arena_expire_checkout", "checkout expiry"],
+    ]) {
+      stage = label;
+      if ((await client.rpc(operation)).error) throw Error();
+    }
+    stage = "alerts or reconciliation";
     const [pushes, reconciled] = await Promise.all([
       sendAlerts(),
       reconcileRecentOrders(),
     ]);
+    stage = "delivery retries";
     await dispatchTicketDeliveries();
+    stage = "complete";
+    await record("success", reconciled);
     return Response.json(
       { ok: true, pushes, reconciled },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch {
+    await record("failure", null);
     return Response.json({ error: "Maintenance failed." }, { status: 503 });
   }
 }

@@ -1143,7 +1143,35 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       ).channel,
       "whatsapp",
     );
+    await q("select arena_record_maintenance('success',17,'complete',2)");
+    await q(
+      "select arena_record_maintenance('failure',32,'delivery retries',null)",
+    );
+    const evidence = (await first("select arena_monitoring_summary() evidence"))
+      .evidence;
+    assert.equal(
+      evidence.maintenance.find((entry) => entry.outcome === "success")
+        .reconciled,
+      2,
+    );
+    assert.equal(
+      evidence.maintenance.find((entry) => entry.outcome === "failure").stage,
+      "delivery retries",
+    );
+    assert.ok(evidence.activeReservations > 0);
+    assert.ok(evidence.gateway.lastVerified);
+    assert.ok(evidence.gateway.lastWebhookVerification);
+    assert.equal(
+      evidence.checkoutFailures.some((entry) => "provider_order_id" in entry),
+      false,
+    );
     await db.exec("set role anon");
+    await assert.rejects(q("select arena_monitoring_summary()"), {
+      code: "42501",
+    });
+    await assert.rejects(q("select * from arena_maintenance_evidence"), {
+      code: "42501",
+    });
     await assert.rejects(q("select * from arena_operations"), {
       code: "42501",
     });

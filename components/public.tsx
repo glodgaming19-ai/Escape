@@ -40,7 +40,7 @@ export function Shell({
         <Snowflake size={14} />
       </div>
       <Header />
-      <main>
+      <main className="arena-public">
         {data.settings.maintenance ? (
           <section className="wrap section">
             <h1>Escape Gaming Arena is undergoing maintenance</h1>
@@ -166,6 +166,17 @@ export function PriceSection({ data }: { data: Arena }) {
   }).format(new Date());
   return (
     <section className="section wrap pricing-catalog">
+      <nav className="catalog-nav" aria-label="Package categories">
+        <a href="#ps5">
+          <Gamepad2 size={17} /> PS5 sessions
+        </a>
+        <a href="#rental">
+          <Ticket size={17} /> Take-home rental
+        </a>
+        <a href="#pc">
+          <Monitor size={17} /> PC gaming
+        </a>
+      </nav>
       {["ps5", "pc"].map((platform) => (
         <div id={platform} key={platform} className="price-category">
           <Heading
@@ -218,6 +229,7 @@ export function PriceSection({ data }: { data: Arena }) {
                         : data.settings.end));
                 return (
                   <article
+                    id={p.id === "ps5-24h" ? "rental" : undefined}
                     className={
                       "v2-price-card " +
                       (flagship ? "flagship" : p.featured ? "highlight" : "")
@@ -396,14 +408,14 @@ export function EventSection({ data }: { data: Arena }) {
 export function Home({ data }: { data: Arena }) {
   const defaultHero = data.settings.heroImage === "/hero.webp";
   const mobileHero = getImageProps({
-    src: "/hero-mobile.webp",
+    src: "/arena-cinematic-mobile.webp",
     width: 760,
     height: 851,
     alt: "",
     sizes: "100vw",
   }).props;
   const desktopHero = getImageProps({
-    src: "/hero.webp",
+    src: "/arena-cinematic.webp",
     width: 1600,
     height: 900,
     alt: "",
@@ -426,7 +438,7 @@ export function Home({ data }: { data: Arena }) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: schema }}
       />
-      <section className="hero">
+      <section className="hero premium-hero">
         <picture className="hero-art" aria-hidden="true">
           {defaultHero && (
             <source
@@ -448,10 +460,11 @@ export function Home({ data }: { data: Arena }) {
             />
           )}
         </picture>
+        <div className="hero-light" aria-hidden="true" />
         <div className="wrap hero-inner">
           <div className="hero-copy">
             <div className="festival">
-              <Gamepad2 size={16} /> PRIVATE PS5 AND PC SESSIONS
+              <Gamepad2 size={16} /> PS5 AND PC GAMING · PUNE
             </div>
             <h1>
               {data.settings.headline ===
@@ -466,8 +479,8 @@ export function Home({ data }: { data: Arena }) {
               )}
             </h1>
             <p>
-              Your own screen, your favourite games. Book a private PS5 or PC
-              session at Escape in Pune.
+              Your screen. Your session. Play on PS5 or PC at Escape, or take
+              the console home for the day.
             </p>
             <div className="hero-offer">
               <Gamepad2 size={21} />
@@ -486,9 +499,12 @@ export function Home({ data }: { data: Arena }) {
               </Link>
             </div>
           </div>
-          <div className="hero-count">
+          <aside className="hero-count">
             <Countdown start={data.settings.start} end={data.settings.end} />
-          </div>
+            <Link href="/pricing#ps5" className="text-link">
+              See the lineup <ArrowRight size={14} />
+            </Link>
+          </aside>
         </div>
         <div className="hero-location">
           <MapPin size={14} /> PUNE, INDIA
@@ -500,7 +516,7 @@ export function Home({ data }: { data: Arena }) {
             <CalendarDays /> Advance booking only
           </span>
           <span>
-            <Ticket /> Limited booking slots
+            <Ticket /> Digital check-in pass
           </span>
           <span>
             <Gamepad2 /> Private solo sessions
@@ -510,14 +526,11 @@ export function Home({ data }: { data: Arena }) {
           </span>
         </div>
       </div>
-      <OfferSection data={data} />
-      <section className="section wrap">
-        <Heading
-          label="PICK YOUR PLATFORM"
-          title="Choose your gaming experience"
-        />
+      <section className="section wrap home-platforms">
+        <Heading label="PICK YOUR PLATFORM" title="Find your next game" />
         <PlatformCards />
       </section>
+      <OfferSection data={data} />
       <section className="section wrap">
         <Heading label="THE ESCAPE EXPERIENCE" title="Why play at Escape?" />
         <div className="feature-grid">

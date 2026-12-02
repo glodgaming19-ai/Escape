@@ -3,7 +3,7 @@ import { availabilityMessage } from "../../../lib/availability";
 import { createHash, randomBytes } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { db, configured } from "../../../lib/db";
+import { content, db, configured } from "../../../lib/db";
 import {
   checkoutMode,
   gatewayInstructions,
@@ -14,6 +14,8 @@ import { addOns, phone } from "../../../lib/customer-details";
 import { famGatewayEnabled, verifyOrder } from "../../../lib/famgateway";
 import {
   invoicePdf,
+  admissionPdf,
+  admissionAvailable,
   ticketBarcode,
   ticketQR,
   type Ticket,
@@ -38,7 +40,7 @@ const email = z
   .transform((v) => v.toLowerCase());
 const detail = z.string().trim().min(5).max(2000);
 const safeFields =
-  "id,reference,name,plan_id,plan_name,platform,minutes,total,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference,booking_mode,rental_collected_at,rental_returned_at,checkout_replaced";
+  "id,reference,name,plan_id,plan_name,platform,minutes,total,base_price,discount,additional_charges,offline_method,starts_at,ends_at,status,payment,created_at,payment_required,checkout_expires_at,upi_state,payment_provider,session_start,session_end,session_paused_at,delivery_preference,booking_mode,rental_collected_at,rental_returned_at,checkout_replaced";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
@@ -96,7 +98,7 @@ async function bookingSnapshot(key: string) {
   // Keep looking up a previous gateway order after offline settlement or cancellation.
   const gateway = await db()
     .from("gateway_orders")
-    .select("order_id,state,checkout_checked_at")
+    .select("order_id,state,checkout_checked_at,payable_amount")
     .eq("booking_id", booking.id)
     .eq("purpose", "booking")
     .maybeSingle();
@@ -240,6 +242,7 @@ export async function POST(req: NextRequest) {
       "giveaway",
       "payment",
       "invoice",
+      "ticket pdf",
       "gateway status",
       "booking status",
       "replace checkout",
@@ -489,7 +492,15 @@ export async function POST(req: NextRequest) {
                 ? "expired"
                 : (snapshot.gateway?.state ?? "pending");
       return out({
-        booking: b,
+        booking: {
+          ...b,
+          paid_amount:
+            b.payment === "received" &&
+            b.payment_provider === "famgateway" &&
+            snapshot.gateway?.state === "verified"
+              ? (snapshot.gateway.payable_amount ?? b.total)
+              : b.total,
+        },
         state,
         acceptingPayment: stillPayable,
         gatewayState: snapshot.gateway?.state ?? null,
@@ -602,7 +613,12 @@ export async function POST(req: NextRequest) {
       .insert({ message: "New custom session request" });
     return out({ ok: true }, 201);
   }
-  if (action === "track" || action === "change" || action === "invoice") {
+  if (
+    action === "track" ||
+    action === "change" ||
+    action === "invoice" ||
+    action === "ticket pdf"
+  ) {
     const input = token.safeParse(body.key);
     if (!input.success) return fail("Enter a valid tracking key.");
     await client.rpc("arena_expire_checkout");
@@ -647,15 +663,28 @@ export async function POST(req: NextRequest) {
             .maybeSingle()
         : { data: null };
     const ticket = purchase as Ticket | null;
-    if (action === "invoice") {
+    if (action === "invoice" || action === "ticket pdf") {
       if (!ticket)
         return fail(
-          "An invoice is available after the booking is confirmed.",
+          "Documents are available after the booking is confirmed.",
           404,
         );
-      const { data: reference } = await client
+      if (action === "ticket pdf") {
+        if (!admissionAvailable(data, ticket))
+          return fail("This ticket is no longer available for check-in.", 409);
+        const pdf = await admissionPdf(data, ticket);
+        return new Response(new Uint8Array(pdf).buffer, {
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition":
+              'attachment; filename="' + data.reference + '-ticket.pdf"',
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      const { data: contact } = await client
         .from("bookings")
-        .select("upi_reference")
+        .select("email,phone,upi_reference")
         .eq("id", data.id)
         .single();
       const { data: orders, error: orderError } = await client
@@ -669,19 +698,12 @@ export async function POST(req: NextRequest) {
           sum + (order.payable_amount ?? order.amount) - order.amount,
         0,
       );
-      const offline = await client
-        .from("bookings")
-        .select("offline_method")
-        .eq("id", data.id)
-        .maybeSingle();
+      const { settings } = await content();
       const pdf = await invoicePdf(
-        {
-          ...data,
-          offline_method: offline.data?.offline_method,
-          upi_reference: reference?.upi_reference ?? null,
-        },
+        { ...data, ...contact },
         ticket,
         routingAdjustment,
+        settings,
       );
       return new Response(new Uint8Array(pdf).buffer, {
         headers: {

@@ -368,6 +368,14 @@ export function BookingRecord({
                 </button>
               )}
           </div>
+          {ticket &&
+            !ticket.redeemed_at &&
+            record?.payment === "received" &&
+            Date.parse(ticket.expires_at) > Date.now() && (
+              <a className="text-link" href={url + "&document=ticket-pdf"}>
+                Download gaming pass PDF
+              </a>
+            )}
           {barcode && (
             <a
               className="button secondary"

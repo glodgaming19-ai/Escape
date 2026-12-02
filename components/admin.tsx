@@ -1129,12 +1129,12 @@ export function Dashboard({
             </div>
           )}
           {err && (
-            <p role="alert" className="error">
+            <p role="alert" className="admin-toast error">
               {err}
             </p>
           )}
           {notice && (
-            <p role="status" className="accent">
+            <p role="status" className="admin-toast">
               {notice}
             </p>
           )}
