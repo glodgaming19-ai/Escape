@@ -456,7 +456,7 @@ export function Home({ data }: { data: Arena }) {
                   <em className="hero-line">STARTS HERE.</em>
                 </>
               ) : (
-                data.settings.headline
+                <span className="hero-line">{data.settings.headline}</span>
               )}
             </h1>
             <p>

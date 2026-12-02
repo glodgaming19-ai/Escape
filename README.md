@@ -115,3 +115,44 @@ Use **Bookings → Create a manual booking** for pay-later, complimentary, cash,
 **System Monitoring → System Health** reads Postgres statistics and storage object metadata through an authenticated endpoint. Quotas, delivery confirmation and scheduler execution history are unavailable to this application. The storage breakdown covers objects with size metadata. PDF and barcode generation do not create files in Supabase Storage.
 
 Automatic email uses the existing Resend credentials and a verified sender. Automatic WhatsApp uses the existing Meta Business credentials and approved utility template. Confirm provider allowances and charges in the respective dashboards before enabling them. The WhatsApp composer opens a manual message; it is not a delivery receipt. The drawer can retry failed email jobs and copy a private link when its original token was derived with the configured signing key. Keep privately shared tracking links secure.
+
+## V3 quality update
+
+Apply [Migration 14](supabase/migrations/20261202030000_front_desk_quality.sql) after the existing 13 migrations. In the Supabase project dashboard, open **SQL Editor → New query**, paste the complete file and select **Run** once. Then deploy the updated `website-preview` commit in Vercel. If Vercel uses a different production branch, promote the verified deployment or merge through your usual release process. Verify the deployment’s Git commit before testing the custom domain. Keep `FAMGATEWAY_LIVE_ENABLED=false` until the merchant and production readiness checks are complete.
+
+Under **Admin → Bookings → Create a manual booking**, select the package, date and requested duration before selecting an available IST start time. The live quote uses the selected duration to check the shared display and operating schedule. A shorter or longer duration keeps the package price unless staff apply a discount or add a charge. Use **Admin → Settings → Customer Notification and Delivery → Latest failures** and the displayed operation ID to investigate booking, image decoding and delivery failures.
+
+### Set up customer email with Resend
+
+1. Create an account in the Resend dashboard. Review the current quota, daily limits, sending-domain limits and charges for your plan. Start by checking whether the free tier covers your expected volume. Your plan and verified sender determine where you can deliver tests. [Resend pricing](https://resend.com/pricing) · [Resend account](https://resend.com/)
+2. In **Domains → Add Domain**, enter a dedicated sending subdomain such as `tickets.glodcore.in`, or choose `glodcore.in` if you intend to send directly from it. Choose a region and leave the Resend page open so you can copy the exact DNS values for your domain. [Resend domain verification](https://resend.com/docs/dashboard/domains/introduction)
+3. Find your authoritative DNS provider from the domain’s nameservers. If Vercel hosts your DNS, open **Vercel → Domains → glodcore.in → DNS Records**. Add each record Resend supplies, including the SPF and DKIM records it requests. Enter the exact type, name, value and MX priority shown by Resend. If Vercel already appends `glodcore.in` to the Name, enter only the label portion. Leave `escape.glodcore.in` and your existing mail records in place. If another provider controls the nameservers, add the records there. [Vercel DNS records](https://vercel.com/docs/domains/managing-dns-records)
+4. Return to Resend and click **Verify DNS Records**. Wait for **Verified**. In **API Keys → Create API Key**, choose **Sending access** scoped to the verified domain if available. Save the key directly as the server-only Vercel variable `RESEND_API_KEY`. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+5. Set `TICKET_EMAIL_FROM` to a sender on your verified domain, such as `Escape Gaming Arena <bookings@tickets.glodcore.in>`. Keep the sender domain consistent with what you verified.
+
+### Set up WhatsApp Business with Meta
+
+1. Review WhatsApp Business Platform billing and policy before enabling the channel. Pricing depends on the recipient market, message category and applicable service window. Meta can charge for approved template messages, including administrator tests, and a Business Solution Provider can add fees. Check the current rate for India in WhatsApp Manager. Send only to recipients who agreed to receive booking messages. [Meta pricing](https://business.whatsapp.com/products/platform-pricing) · [WhatsApp Business policy](https://business.whatsapp.com/policy)
+2. In the Meta developer dashboard, create a Business app, add WhatsApp and connect the business portfolio and WhatsApp Business Account. Use the developer test number and add an authorized test recipient while setting up. For a production sender, register or migrate the intended phone number and complete the business and billing steps requested by Meta. Copy the **Phone number ID** from **WhatsApp → API Setup**. This is the numeric ID for the sender, rather than its dialable phone number. [WhatsApp Cloud API setup](https://developers.facebook.com/docs/whatsapp/cloud-api/get-started)
+3. For production, use a Meta system user assigned to the app and the WhatsApp Business Account. Generate a token with the WhatsApp messaging permission and only the management access you need to inspect the assigned sender. Keep the token private and plan to replace it when required. The developer dashboard’s temporary token is for initial testing. [Meta access tokens](https://developers.facebook.com/docs/whatsapp/business-management-api/get-started)
+4. In **WhatsApp Manager → Message templates**, create a utility template such as `escape_ticket`. For the English locale, an example body is `Your requested Escape Gaming Arena booking information is available here: {{1}}. Keep this link private.` Use one body text variable for the link and avoid marketing copy or required header and button variables. Submit the template and wait for Meta to approve it. Keep its exact name and approved locale code. [WhatsApp message templates](https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates)
+
+### Add settings in Vercel and test safely
+
+Open the Vercel project and go to **Settings → Environment Variables**. Select the deployment environment you will test. A Git branch deployment normally uses **Preview** and a promoted deployment uses **Production**. Add the names exactly as shown, using the server-only variables. Redeploy after saving. [Vercel environment variables](https://vercel.com/docs/environment-variables)
+
+| Name | Value |
+| --- | --- |
+| `SITE_URL` | The canonical HTTPS origin. Use `https://escape.glodcore.in` for production. |
+| `TICKET_DELIVERY_SIGNING_KEY` | Generate once using `openssl rand -hex 32` in a trusted terminal. Save it in a password manager and keep it stable across deployments. |
+| `RESEND_API_KEY` | Resend sending key for the verified domain. |
+| `TICKET_EMAIL_FROM` | Verified sender address and optional display name. |
+| `WHATSAPP_ACCESS_TOKEN` | Meta access token with WhatsApp messaging permission. |
+| `WHATSAPP_PHONE_NUMBER_ID` | Numeric Phone number ID in Meta. |
+| `WHATSAPP_TICKET_TEMPLATE` | Exact approved template name. |
+| `WHATSAPP_TICKET_LANGUAGE` | Exact approved locale, such as `en` or `en_US`. Defaults to `en`. |
+
+1. Open **Admin → Settings → Customer Notification and Delivery**. Check each configured provider. A sending-only Resend key can restrict the domain-list check. Use the controlled test in the next step to verify that key.
+2. Enter an email address or WhatsApp recipient you control, confirm consent and possible charges, and send one test. Check the recipient inbox or chat. A provider acceptance status confirms receipt of the API request. Inbox delivery can be checked in the provider dashboard. The WhatsApp test uses the approved template and a public contact link, with no booking or payment associated with it.
+3. Use a test booking and an internal recipient to check invoice and ticket delivery. The booking drawer shows the selected channel, attempt status and provider HTTP code. In-person bookings have no automatic send. You can add a channel to an active paid booking when the recipient consents. Original tracking links remain valid when a delivery link is added. Existing privacy revocation invalidates both links.
+4. The authenticated `/api/maintenance` scheduler processes queued jobs and safe retries with the existing `CRON_SECRET`. Check the hosting plan and scheduler before enabling unattended delivery. Email retries stay within Resend’s idempotency window. WhatsApp transport failures with an unknown outcome require staff review. The WhatsApp composer prepares a message for staff to review and send.

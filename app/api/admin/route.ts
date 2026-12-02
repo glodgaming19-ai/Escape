@@ -1,3 +1,5 @@
+import { phone } from "../../../lib/customer-details";
+import { recordOperation } from "../../../lib/operation-diagnostics";
 import { revalidateTag } from "next/cache";
 import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
@@ -22,6 +24,8 @@ import { invoicePdf, ticketBarcode } from "../../../lib/tickets";
 import { ticketScanCode } from "../../../lib/ticket-barcode";
 import {
   deliveryCapabilities,
+  deliverySettings,
+  deliveryProviderCheck,
   deliveryTrackingKey,
   dispatchTicketDeliveries,
 } from "../../../lib/ticket-delivery";
@@ -196,6 +200,57 @@ export async function GET(req: NextRequest) {
     }
     return out(await healthRequest.result);
   }
+  if (req.nextUrl.searchParams.has("operations")) {
+    const { data, error } = await client.from("arena_operations").select("*");
+    return out({
+      operations: data ?? [],
+      available: !error,
+      delivery: deliverySettings(),
+    });
+  }
+  if (req.nextUrl.searchParams.has("manualSlots")) {
+    const q = req.nextUrl.searchParams;
+    const input = z
+      .object({
+        plan: text(48),
+        day: date,
+        time: z
+          .string()
+          .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+          .optional(),
+        minutes: z.coerce.number().int().min(1).max(1440).optional(),
+      })
+      .safeParse({
+        plan: q.get("plan"),
+        day: q.get("day"),
+        time: q.get("time") ?? undefined,
+        minutes: q.get("minutes") ?? undefined,
+      });
+    if (!input.success)
+      return fail("Choose a valid package, time and duration.");
+    const { plan, day, time, minutes } = input.data;
+    const cleanup = await client.rpc("arena_expire_checkout");
+    if (cleanup.error) return fail("Could not refresh live reservations.", 503);
+    const args = { p_plan: plan, p_minutes: minutes ?? null };
+    const result = time
+      ? await client.rpc("arena_front_desk_quote", {
+          ...args,
+          p_start: day + "T" + time + ":00+05:30",
+        })
+      : await client.rpc("arena_front_desk_slots", { ...args, p_day: day });
+    if (result.error)
+      return fail(
+        "Could not read availability. Apply Migration 14 if it is pending.",
+        503,
+      );
+    return out({
+      slots: time
+        ? result.data?.state === "available"
+          ? [result.data]
+          : []
+        : result.data,
+    });
+  }
   const requestedBooking = req.nextUrl.searchParams.get("booking");
   if (requestedBooking) {
     const parsed = uuid.safeParse(requestedBooking);
@@ -213,7 +268,7 @@ export async function GET(req: NextRequest) {
     if (!booking) return fail("Booking not found.", 404);
     const details = await client
       .from("bookings")
-      .select("offline_method")
+      .select("offline_method,delivery_preference")
       .eq("id", id)
       .maybeSingle();
     const actualMethod = details.data?.offline_method ?? null;
@@ -225,9 +280,15 @@ export async function GET(req: NextRequest) {
           .from("bookings")
           .select("id")
           .eq("id", id)
-          .eq(
-            "tracking_hash",
-            createHash("sha256").update(privateKey).digest("hex"),
+          .or(
+            ["tracking_hash", "delivery_tracking_hash"]
+              .map(
+                (column) =>
+                  column +
+                  ".eq." +
+                  createHash("sha256").update(privateKey).digest("hex"),
+              )
+              .join(","),
           )
           .maybeSingle()
       ).data;
@@ -314,7 +375,9 @@ export async function GET(req: NextRequest) {
         .limit(20),
       deliveries: client
         .from("ticket_deliveries")
-        .select("channel,state,attempts,last_attempt_at,sent_at,failure_reason")
+        .select(
+          "channel,state,attempts,last_attempt_at,sent_at,failure_reason,provider_http_status,first_attempt_at",
+        )
         .eq("booking_id", id),
       notesActivity: client
         .from("audit_logs")
@@ -336,6 +399,7 @@ export async function GET(req: NextRequest) {
       total: booking.total,
       payment: booking.payment,
       deliveryCapabilities: deliveryCapabilities(),
+      deliveryPreference: details.data?.delivery_preference,
     });
   }
   const compatibility: string[] = [];
@@ -966,6 +1030,80 @@ export async function POST(req: NextRequest) {
           )
         : out({ ok: true });
     }
+    case "delivery check":
+    case "delivery test": {
+      const schema = z.object({
+        channel: z.enum(["email", "whatsapp"]),
+        confirmed: z.boolean().optional(),
+        recipient: z.string().max(254).optional(),
+      });
+      const parsed = schema.safeParse(body);
+      if (!parsed.success) return fail("Choose a delivery channel.");
+      const { channel, recipient, confirmed } = parsed.data;
+      const test = body.action === "delivery test";
+      const target = (
+        channel === "email" ? z.string().trim().email() : phone
+      ).safeParse(recipient);
+      if (test && (!confirmed || !target.success))
+        return fail("Enter a valid authorized recipient and confirm the test.");
+      const { data } = await client.rpc("consume_limit", {
+        p_key: createHash("sha256")
+          .update("delivery-check:" + user.id + ":" + body.action)
+          .digest("hex"),
+        p_max: test ? 3 : 12,
+      });
+      if (!data)
+        return fail("Wait before running another provider check.", 429);
+      return out(
+        await deliveryProviderCheck(
+          channel,
+          test && target.success ? target.data : undefined,
+        ),
+      );
+    }
+    case "add ticket delivery": {
+      const p = z
+        .object({
+          id: uuid,
+          channel: z.enum(["email", "whatsapp"]),
+          recipient: z.string().max(254),
+          confirmed: z.literal(true),
+        })
+        .safeParse(body);
+      if (!p.success)
+        return fail("Enter an authorized recipient and confirm their consent.");
+      const { id, channel, recipient } = p.data;
+      const target = (
+        channel === "email" ? z.string().trim().email() : phone
+      ).safeParse(recipient);
+      if (!target.success)
+        return fail("Enter a valid recipient address or mobile number.");
+      const { data: booking } = await client
+        .from("bookings")
+        .select("reference")
+        .eq("id", id)
+        .maybeSingle();
+      const key = booking && deliveryTrackingKey(booking.reference);
+      if (!key)
+        return fail(
+          "Configure the tracking signing key and canonical HTTPS site to create a delivery link.",
+          409,
+        );
+      const { error } = await client.rpc("arena_add_ticket_delivery", {
+        p_id: id,
+        p_actor: user.id,
+        p_channel: channel,
+        p_recipient: target.data,
+        p_hash: createHash("sha256").update(key).digest("hex"),
+      });
+      if (error)
+        return fail(
+          "This delivery could not be queued. Check that the ticket is active and the selected channel has no previous send attempt.",
+          409,
+        );
+      after(() => dispatchTicketDeliveries(id));
+      return out({ ok: true });
+    }
     case "retry ticket email": {
       const p = z
         .object({ id: uuid, confirmed: z.literal(true) })
@@ -976,16 +1114,24 @@ export async function POST(req: NextRequest) {
         .from("ticket_deliveries")
         .update({
           state: "pending",
-          attempts: 0,
+          attempts: 3,
           next_attempt_at: new Date().toISOString(),
         })
         .eq("booking_id", p.data.id)
         .eq("channel", "email")
         .eq("state", "failed")
+        .lte("attempts", 3)
+        .gt(
+          "first_attempt_at",
+          new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString(),
+        )
         .select("booking_id")
         .maybeSingle();
       if (error || !data)
-        return fail("Only failed email deliveries can be retried.", 409);
+        return fail(
+          "Only failed email deliveries within the safe retry window can be retried.",
+          409,
+        );
       await client.from("audit_logs").insert({
         actor: user.id,
         action: "retry ticket email",
@@ -1045,6 +1191,29 @@ export async function POST(req: NextRequest) {
         ? fail("This payment requires staff review before reversal.", 409)
         : out({ ok: true });
     }
+    case "scanner diagnostic": {
+      const parsed = z
+        .object({
+          format: z.enum(["png", "jpeg", "webp", "unsupported"]),
+          decoder: z.enum(["zxing", "native and zxing", "image loader"]),
+        })
+        .safeParse(body);
+      if (!parsed.success) return fail("Invalid diagnostic.");
+      const { data } = await client.rpc("consume_limit", {
+        p_key: createHash("sha256")
+          .update("scanner-diagnostic:" + user.id)
+          .digest("hex"),
+        p_max: 20,
+      });
+      if (!data) return fail("Diagnostic rate limit reached.", 429);
+      return out({
+        operationId: await recordOperation(
+          "scanner",
+          "image decoding",
+          parsed.data.format + " · " + parsed.data.decoder,
+        ),
+      });
+    }
     case "manual": {
       const b = z
         .object({
@@ -1053,13 +1222,11 @@ export async function POST(req: NextRequest) {
             .union([z.string().trim().email().max(254), z.literal("")])
             .optional(),
           phone: z
-            .string()
-            .regex(/^\+91[6-9]\d{9}$/)
+            .union([phone, z.literal("").transform(() => null)])
             .nullable()
             .optional(),
           whatsapp: z
-            .string()
-            .regex(/^\+91[6-9]\d{9}$/)
+            .union([phone, z.literal("").transform(() => null)])
             .nullable()
             .optional(),
           plan: text(48),
@@ -1082,6 +1249,7 @@ export async function POST(req: NextRequest) {
           discount: price.optional(),
           extra: price.optional(),
           received: price.optional(),
+          expected: price.optional(),
           utr: z
             .union([z.string().regex(/^\d{12}$/), z.literal("")])
             .optional(),
@@ -1091,17 +1259,99 @@ export async function POST(req: NextRequest) {
           paymentNote: z.string().max(500).optional(),
         })
         .safeParse(body);
-      if (!b.success)
-        return fail("Check contact, booking, eligibility and payment details.");
+      const reject = async (
+        stage: string,
+        rule: string,
+        message: string,
+        field?: string,
+        code?: string,
+        status = 409,
+      ) =>
+        out(
+          {
+            error: message,
+            field,
+            operationId: await recordOperation("manual", stage, rule, code),
+          },
+          status,
+        );
+      if (!b.success) {
+        const field = String(b.error.issues[0]?.path[0] ?? "details");
+        const known = [
+          "name",
+          "email",
+          "phone",
+          "whatsapp",
+          "plan",
+          "start",
+          "eligible",
+          "delivery",
+          "method",
+          "minutes",
+          "discount",
+          "extra",
+          "received",
+          "expected",
+          "utr",
+          "instagram",
+          "notes",
+          "internal",
+          "paymentNote",
+        ];
+        const safe = known.includes(field) ? field : "details";
+        return reject(
+          "form validation",
+          safe,
+          "Check this field and try again.",
+          safe,
+          undefined,
+          400,
+        );
+      }
       const v = b.data;
+      if ((v.delivery === "email" || v.delivery === "both") && !v.email)
+        return reject(
+          "form validation",
+          "email required",
+          "Enter the email address for delivery.",
+          "email",
+        );
+      if (
+        (v.delivery === "whatsapp" || v.delivery === "both") &&
+        !(v.whatsapp || v.phone)
+      )
+        return reject(
+          "form validation",
+          "WhatsApp contact required",
+          "Enter a mobile or WhatsApp number.",
+          "phone",
+        );
+      if (
+        v.method === "complimentary" &&
+        (v.paymentNote?.trim().length ?? 0) < 5
+      )
+        return reject(
+          "form validation",
+          "complimentary reason",
+          "Enter a reason of at least five characters.",
+          "paymentNote",
+        );
+      if (v.method === "famgateway" && !famGatewayAcceptingPayments())
+        return reject(
+          "gateway availability",
+          "live checkout unavailable",
+          "FamGateway checkout is currently unavailable.",
+          "method",
+        );
       if (
         v.method === "famgateway" &&
-        (!famGatewayAcceptingPayments() ||
-          Date.parse(v.start) <= Date.now() + 300000)
+        Date.parse(v.start) <= Date.now() + 300000
       )
-        return fail(
-          "FamGateway checkout is unavailable or this slot is too soon.",
-          409,
+        return reject(
+          "form validation",
+          "gateway lead time",
+          "Choose a slot at least five minutes away.",
+          "start",
         );
       const ref =
         "ESC-" +
@@ -1115,29 +1365,144 @@ export async function POST(req: NextRequest) {
       const { data, error } = await client.rpc("arena_front_desk_book", {
         p: {
           ...v,
+          received: v.method === "complimentary" ? 0 : v.received,
+          utr: v.method === "upi" ? v.utr : null,
           reference: ref,
           hash: createHash("sha256").update(key).digest("hex"),
-          automated: Boolean(deliveryKey),
+          automated: true,
         },
         p_actor: user.id,
       });
       const booking = Array.isArray(data) ? data[0] : data;
-      if (error || !booking)
-        return fail(
-          "Booking could not be created. Check contact requirements, amount received and slot availability.",
-          409,
-        );
+      if (error || !booking) {
+        const issues: Record<string, [string, string, string, string?]> = {
+          P1401: [
+            "package lookup",
+            "package inactive",
+            "Choose an active package.",
+            "plan",
+          ],
+          P1402: [
+            "reservation validation",
+            "requested duration unavailable",
+            "That time cannot fit the requested duration. Refresh available times and choose another.",
+            "start",
+          ],
+          "23P01": [
+            "reservation insert",
+            "booking conflict",
+            "That slot was just reserved. Refresh available times and choose another.",
+            "start",
+          ],
+          P1403: [
+            "booking validation",
+            "delivery contact required",
+            "Add the contact information required for delivery.",
+            "delivery",
+          ],
+          P1404: [
+            "pricing validation",
+            "invalid or changed total",
+            "Check the discount, charges and current package price.",
+            "discount",
+          ],
+          P1405: [
+            "payment validation",
+            "full amount required",
+            "Enter the full amount shown in the booking total.",
+            "received",
+          ],
+
+          PGRST202: [
+            "database RPC",
+            "function unavailable",
+            "Check that the front desk migrations have been applied.",
+          ],
+          "42501": [
+            "database RPC",
+            "permission denied",
+            "The database denied access to the front desk booking operation.",
+          ],
+          "23514": [
+            "database write",
+            "check constraint",
+            "The database rejected a booking rule. Use the operation ID to investigate.",
+          ],
+          "23502": [
+            "database write",
+            "required column missing",
+            "The database rejected a required value. Use the operation ID to investigate.",
+          ],
+        };
+        const stages = [
+          "admin authorization",
+          "reservation cleanup",
+          "package lookup",
+          "reservation validation",
+          "booking validation",
+          "pricing validation",
+          "payment validation",
+          "customer write",
+          "booking insert",
+          "reservation insert",
+          "booking history",
+          "delivery queue",
+          "offline payment and ticket",
+          "booking audit",
+          "booking result",
+        ];
+        const stage =
+          error?.details && stages.includes(error.details)
+            ? error.details
+            : undefined;
+        const i =
+          issues[error?.code ?? ""] ??
+          (stage === "offline payment and ticket" && error?.code === "P0001"
+            ? [
+                "offline payment and ticket",
+                "payment or ticket rule rejected",
+                "Check the amount and whether the UPI reference was already used.",
+                "paymentNote",
+              ]
+            : [
+                "database RPC",
+                "booking RPC failed",
+                "Could not create the booking. Use the operation ID to investigate.",
+              ]);
+        return reject(stage ?? i[0], i[1], i[2], i[3], error?.code);
+      }
       if (v.method === "famgateway") {
         const checkout = await initializeGatewayCheckout({
           purpose: "booking",
           id: booking.id,
           amount: booking.total,
         });
-        if (!checkout.ok) return fail(checkout.message, 503);
+        if (!checkout.ok) {
+          const operationId = await recordOperation(
+            "manual",
+            "checkout initialization",
+            "gateway checkout did not complete",
+          );
+          return out({
+            ok: true,
+            id: booking.id,
+            tracking: "/track#" + key,
+            reference: ref,
+            paid: false,
+            checkoutError: checkout.message,
+            operationId,
+          });
+        }
       }
       if (booking.payment === "received")
         after(() => dispatchTicketDeliveries(booking.id));
-      return out({ ok: true, tracking: "/track#" + key, reference: ref });
+      return out({
+        ok: true,
+        id: booking.id,
+        tracking: "/track#" + key,
+        reference: ref,
+        paid: booking.payment === "received",
+      });
     }
     case "block": {
       const b = z

@@ -52,12 +52,21 @@ async function limit(req: NextRequest, operation: string, max: number) {
   });
   return !error && data === true;
 }
-async function tracked(key: string) {
-  return await db()
+async function tracked(key: string, allowDeliveryLink = false) {
+  const client = db();
+  const primary = await client
     .from("bookings")
     .select(safeFields)
     .eq("tracking_hash", hash(key))
     .maybeSingle();
+  if (primary.error || primary.data || !allowDeliveryLink) return primary;
+  const alias = await client
+    .from("bookings")
+    .select(safeFields)
+    .eq("delivery_tracking_hash", hash(key))
+    .in("payment", ["received", "refunded"])
+    .maybeSingle();
+  return alias.error?.code === "42703" ? primary : alias;
 }
 export async function GET(req: NextRequest) {
   if (!configured())
@@ -251,7 +260,7 @@ export async function POST(req: NextRequest) {
         p_expected: v.expected,
         p_coupon: v.coupon ?? "",
         p_delivery: v.delivery,
-        p_automated: Boolean(deliveryKey),
+        p_automated: true,
       },
     );
     if (error?.code === "22023")
@@ -486,7 +495,7 @@ export async function POST(req: NextRequest) {
     const input = token.safeParse(body.key);
     if (!input.success) return fail("Enter a valid tracking key.");
     await client.rpc("arena_expire_checkout");
-    const { data, error } = await tracked(input.data);
+    const { data, error } = await tracked(input.data, action !== "change");
     if (error) return fail("Could not load this booking.", 503);
     if (!data) return fail("Booking not found.", 404);
     if (action === "change") {

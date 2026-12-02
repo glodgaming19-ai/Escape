@@ -26,7 +26,10 @@ type RecordData = {
     last_attempt_at?: string;
     sent_at?: string;
     failure_reason?: string;
+    provider_http_status?: number;
+    first_attempt_at?: string;
   }[];
+  deliveryPreference?: "email" | "whatsapp" | "both";
   deliveryCapabilities?: { email: boolean; whatsapp: boolean };
 
   history?: { id: number; status: string; created_at: string }[];
@@ -97,6 +100,7 @@ export function BookingRecord({
   }
   const received = record?.ledger?.reduce((sum, p) => sum + p.amount, 0) ?? 0;
   const [checking, setChecking] = useState(false);
+  const [queued, setQueued] = useState(false);
   async function checkGateway(order: string) {
     setChecking(true);
     setError("");
@@ -207,34 +211,128 @@ export function BookingRecord({
           </a>
         </div>
       )}
-      {record?.deliveries?.map((item) => (
-        <p key={item.channel}>
-          {item.channel === "email" ? "Email" : "WhatsApp"} ·{" "}
-          <StatusPill
-            value={
-              record.deliveryCapabilities?.[item.channel] ||
-              item.state === "sent"
-                ? item.state
-                : "not configured"
-            }
-          />{" "}
-          · {item.attempts} attempts
-          {item.last_attempt_at &&
-            " · Last attempt " + ist(item.last_attempt_at) + " IST"}
-          {item.sent_at && " · Sent " + ist(item.sent_at) + " IST"}
-          {item.failure_reason && <small> · {item.failure_reason}</small>}
-          {item.channel === "email" &&
-            item.state === "failed" &&
-            record.deliveryCapabilities?.email && (
-              <button
-                className="text-link"
-                onClick={() => void retryDelivery()}
-              >
-                Retry email
+      <h3>Ticket delivery</h3>
+      {record && !record.deliveryPreference && (
+        <p>In-person delivery selected.</p>
+      )}
+      {record &&
+        (["email", "whatsapp"] as const)
+          .filter(
+            (channel) =>
+              [channel, "both"].includes(record.deliveryPreference ?? "") ||
+              record.deliveries?.some((item) => item.channel === channel),
+          )
+          .map((channel) => {
+            const item = record.deliveries?.find(
+              (row) => row.channel === channel,
+            );
+            return (
+              <p key={channel}>
+                {channel === "email" ? "Email" : "WhatsApp"} ·{" "}
+                <StatusPill
+                  value={
+                    item?.state === "sent"
+                      ? "accepted by provider"
+                      : record.deliveryCapabilities?.[channel]
+                        ? (item?.state ?? "not queued")
+                        : "not configured"
+                  }
+                />
+                {item && " · " + item.attempts + " attempts"}
+                {item?.last_attempt_at &&
+                  " · Last attempt " + ist(item.last_attempt_at) + " IST"}
+                {item?.sent_at && " · Accepted " + ist(item.sent_at) + " IST"}
+                {item?.provider_http_status &&
+                  " · HTTP " + item.provider_http_status}
+                {item?.failure_reason && (
+                  <small> · {item.failure_reason}</small>
+                )}
+                {channel === "email" &&
+                  item?.state === "failed" &&
+                  item.attempts <= 3 &&
+                  item.first_attempt_at &&
+                  Date.now() - Date.parse(item.first_attempt_at) <
+                    23 * 60 * 60 * 1000 &&
+                  record.deliveryCapabilities?.email && (
+                    <button
+                      className="text-link"
+                      onClick={() => void retryDelivery()}
+                    >
+                      Retry email
+                    </button>
+                  )}
+              </p>
+            );
+          })}
+      {record?.tracking && (
+        <small>
+          Opening WhatsApp prepares a message. Review the recipient and send it
+          yourself.
+        </small>
+      )}
+      {record?.payment === "received" &&
+        ticket &&
+        !ticket.redeemed_at &&
+        Date.parse(ticket.expires_at) > Date.now() && (
+          <details>
+            <summary>Add a consented delivery channel</summary>
+            <form
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const f = new FormData(event.currentTarget);
+                setError("");
+                setQueued(false);
+                setChecking(true);
+                try {
+                  const response = await fetch("/api/admin", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "add ticket delivery",
+                      id,
+                      channel: f.get("channel"),
+                      recipient: f.get("recipient"),
+                      confirmed: f.get("consent") === "on",
+                    }),
+                  });
+                  const data = await response.json();
+                  if (!response.ok) throw Error(data.error);
+                  setQueued(true);
+                  setRefresh((n) => n + 1);
+                } catch (failure) {
+                  setError((failure as Error).message);
+                } finally {
+                  setChecking(false);
+                }
+              }}
+            >
+              <label>
+                New channel
+                <select name="channel">
+                  <option value="email">Email</option>
+                  <option value="whatsapp">WhatsApp</option>
+                </select>
+              </label>
+              <label>
+                Recipient email or Indian mobile number
+                <input name="recipient" required maxLength={254} />
+              </label>
+              <label className="check">
+                <input name="consent" type="checkbox" required />
+                The recipient agreed to receive their private ticket.
+              </label>
+              <button className="button secondary" disabled={checking}>
+                Queue delivery
               </button>
-            )}
-        </p>
-      ))}
+              {queued && (
+                <p role="status">
+                  Delivery queued. Refresh the booking to see the provider
+                  result.
+                </p>
+              )}
+            </form>
+          </details>
+        )}
       {transaction && (
         <p>
           UPI transaction reference <strong>{transaction}</strong>

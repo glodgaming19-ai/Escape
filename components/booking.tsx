@@ -1076,8 +1076,9 @@ export function Tracking() {
                 </p>
                 {result.ticket.state === "available" && (
                   <p>
-                    Show this private ticket at check-in. Staff can redeem it
-                    once during your scheduled window.
+                    Show the private QR at check-in. Include the QR if you take
+                    a screenshot. Staff can redeem the ticket once during your
+                    scheduled window.
                   </p>
                 )}
                 <button
@@ -1097,24 +1098,32 @@ export function Tracking() {
                 )}
               </div>
               <div className="ticket-codes">
-                {result.ticket.barcode && (
+                {result.ticket.qr && (
                   <img
-                    src={result.ticket.barcode}
-                    width={390}
-                    height={56}
-                    alt="Gaming ticket barcode for check-in"
+                    className="ticket-checkin-qr"
+                    src={result.ticket.qr}
+                    width={176}
+                    height={176}
+                    alt="Private gaming ticket QR code"
                   />
                 )}
-                {result.ticket.qr && (
-                  <details>
-                    <summary>Show QR code</summary>
+                {result.ticket.barcode && (
+                  <>
                     <img
-                      src={result.ticket.qr}
-                      width={160}
-                      height={160}
-                      alt="Private gaming ticket QR code"
+                      className="ticket-checkin-barcode"
+                      src={result.ticket.barcode}
+                      width={390}
+                      height={56}
+                      alt="Gaming ticket barcode for check-in"
                     />
-                  </details>
+                    <a
+                      className="text-link"
+                      download={result.booking.reference + "-barcode.png"}
+                      href={result.ticket.barcode}
+                    >
+                      Save full-size barcode
+                    </a>
+                  </>
                 )}
               </div>
             </article>

@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 import { AdminDrawer } from "./admin-drawer";
 import { SystemHealth } from "./system-health";
 import { FrontDeskPayment } from "./front-desk-payment";
+import { ManualBooking } from "./manual-booking";
+import { DeliverySettings } from "./delivery-settings";
 import { BookingRecord } from "./booking-record";
 import { ArenaAudio } from "./arena-audio";
 import { StatusPill } from "./status-pill";
@@ -434,7 +436,6 @@ export function Dashboard({
     [selected, setSelected] = useState<Booking>(),
     [editExpense, setExpense] = useState<Expense>(),
     [editPlan, setPlan] = useState<Plan>(),
-    [manual, setManual] = useState(""),
     [upload, setUpload] = useState("");
   const [folded, setFolded] = useState<string[]>([]);
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -1182,7 +1183,10 @@ export function Dashboard({
             <>
               {tab === "System Health" && <SystemHealth />}
               {tab === "Settings" && (
-                <PaymentGatewayStatus settings={data.paymentGateway} />
+                <>
+                  <PaymentGatewayStatus settings={data.paymentGateway} />
+                  <DeliverySettings />
+                </>
               )}
               <BrowserAlerts
                 notices={data.notifications}
@@ -1349,187 +1353,10 @@ export function Dashboard({
               ) && (
                 <>
                   {["Bookings", "Booking Calendar"].includes(tab) && (
-                    <details className="panel">
-                      <summary>Create a manual booking</summary>
-                      <form
-                        onSubmit={form(async (f) => {
-                          if (
-                            ["cash", "upi", "other", "complimentary"].includes(
-                              String(f.get("method")),
-                            ) &&
-                            !window.confirm(
-                              "Confirm the actual payment and create this booking?",
-                            )
-                          )
-                            return;
-                          const r = await request({
-                            action: "manual",
-                            name: f.get("name"),
-                            email: f.get("email"),
-                            phone:
-                              String(f.get("phone")).replace(/\s/g, "") || null,
-                            whatsapp:
-                              String(f.get("whatsapp")).replace(/\s/g, "") ||
-                              null,
-                            delivery: f.get("delivery"),
-                            method: f.get("method"),
-                            received: Math.round(
-                              Number(f.get("received")) * 100,
-                            ),
-                            minutes: f.get("minutes")
-                              ? Number(f.get("minutes"))
-                              : undefined,
-                            discount: Math.round(
-                              Number(f.get("discount")) * 100,
-                            ),
-                            extra: Math.round(Number(f.get("extra")) * 100),
-                            utr: f.get("utr"),
-                            instagram: f.get("instagram"),
-                            notes: f.get("notes"),
-                            internal: f.get("internal"),
-                            paymentNote: f.get("paymentNote"),
-                            plan: f.get("plan"),
-                            start: local(f.get("start")),
-                            eligible: f.get("eligible") === "on",
-                          });
-                          if (r) setManual(window.location.origin + r.tracking);
-                        })}
-                      >
-                        <label>
-                          Name
-                          <input name="name" required />
-                        </label>
-                        <label>
-                          Email
-                          <input name="email" type="email" />
-                        </label>
-                        <div className="custom-grid">
-                          <label>
-                            Mobile number
-                            <input name="phone" type="tel" placeholder="+91" />
-                          </label>
-                          <label>
-                            WhatsApp number, if different
-                            <input
-                              name="whatsapp"
-                              type="tel"
-                              placeholder="+91"
-                            />
-                          </label>
-                          <label>
-                            Instagram (optional)
-                            <input name="instagram" />
-                          </label>
-                          <label>
-                            Delivery
-                            <select name="delivery">
-                              <option value="in_person">In person</option>
-                              <option value="email">Email</option>
-                              <option value="whatsapp">WhatsApp</option>
-                              <option value="both">Both</option>
-                            </select>
-                          </label>
-                          <label>
-                            Payment
-                            <select name="method">
-                              <option value="later">Pay later</option>
-                              <option value="cash">Cash received</option>
-                              <option value="upi">UPI received</option>
-                              <option value="other">
-                                Other payment received
-                              </option>
-                              <option value="complimentary">
-                                Complimentary
-                              </option>
-                              <option value="famgateway">
-                                Open FamGateway checkout
-                              </option>
-                            </select>
-                          </label>
-                          <label>
-                            Amount received (₹)
-                            <input
-                              name="received"
-                              type="number"
-                              min="0"
-                              step=".01"
-                            />
-                          </label>
-                          <label>
-                            UPI reference (optional)
-                            <input name="utr" pattern="[0-9]{12}" />
-                          </label>
-                          <label>
-                            Custom duration (minutes)
-                            <input
-                              name="minutes"
-                              type="number"
-                              min="1"
-                              max="1440"
-                            />
-                          </label>
-                          <label>
-                            Discount (₹)
-                            <input
-                              name="discount"
-                              type="number"
-                              min="0"
-                              step=".01"
-                            />
-                          </label>
-                          <label>
-                            Additional charges (₹)
-                            <input
-                              name="extra"
-                              type="number"
-                              min="0"
-                              step=".01"
-                            />
-                          </label>
-                          <label>
-                            Customer notes
-                            <textarea name="notes" />
-                          </label>
-                          <label>
-                            Internal notes
-                            <textarea name="internal" />
-                          </label>
-                          <label>
-                            Payment note / complimentary reason
-                            <textarea name="paymentNote" />
-                          </label>
-                        </div>
-                        <label>
-                          Package
-                          <select name="plan">
-                            {data.packages
-                              .filter((p) => p.active)
-                              .map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}
-                                </option>
-                              ))}
-                          </select>
-                        </label>
-                        <label>
-                          Start (IST)
-                          <input name="start" type="datetime-local" required />
-                        </label>
-                        <label className="check">
-                          <input name="eligible" type="checkbox" required />
-                          Eligibility and terms confirmed with customer
-                        </label>
-                        <button className="button" disabled={busy}>
-                          Create Booking
-                        </button>
-                      </form>
-                      {manual && (
-                        <label>
-                          Private tracking link
-                          <input readOnly value={manual} />
-                        </label>
-                      )}
-                    </details>
+                    <ManualBooking
+                      packages={data.packages}
+                      refresh={() => void load().catch(() => {})}
+                    />
                   )}
                   {tab === "Booking Calendar" && (
                     <>

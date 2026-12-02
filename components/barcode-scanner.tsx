@@ -4,6 +4,7 @@ import { Camera, QrCode } from "lucide-react";
 import { playArenaSound } from "../lib/arena-sound";
 import { StatusPill } from "./status-pill";
 import { duration, ist } from "../lib/content";
+import type { ScannerDecoder, ScanRegion } from "./decode-ticket-image";
 
 const states: Record<string, string> = {
   valid: "Valid ticket. Ready to activate.",
@@ -65,51 +66,45 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
     },
     [imageUrl],
   );
-  async function decodeImage(url: string) {
+  const [angle, setAngle] = useState(0);
+  const [region, setRegion] = useState<ScanRegion>("whole");
+  const [imageFormat, setImageFormat] = useState("unsupported");
+
+  async function reportFailure(format: string, decoder: ScannerDecoder) {
+    try {
+      const response = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "scanner diagnostic", format, decoder }),
+      });
+      if (response.ok) return (await response.json()).operationId as string;
+    } catch {}
+    return "";
+  }
+  async function decodeImage(
+    url: string,
+    rotation: number,
+    crop: ScanRegion,
+    format: string,
+  ) {
     setError("");
     setImageBusy(true);
     setResult(undefined);
+    let decoder: ScannerDecoder = "image loader";
     try {
-      const [{ BrowserMultiFormatReader }, { DecodeHintType, BarcodeFormat }] =
-        await Promise.all([import("@zxing/browser"), import("@zxing/library")]);
-      const hints = new Map<import("@zxing/library").DecodeHintType, unknown>([
-        [DecodeHintType.TRY_HARDER, true],
-        [
-          DecodeHintType.POSSIBLE_FORMATS,
-          [BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128],
-        ],
-      ]);
-      const scanner = new BrowserMultiFormatReader(hints);
-      const image = new Image();
-      image.src = url;
-      await image.decode();
-      let token = "";
-      for (const factor of [1, 1.5, 0.7]) {
-        const canvas = document.createElement("canvas");
-        const scale = Math.min(
-          factor,
-          2600 / Math.max(image.naturalWidth, image.naturalHeight),
-        );
-        const w = Math.max(1, Math.round(image.naturalWidth * scale)),
-          h = Math.max(1, Math.round(image.naturalHeight * scale));
-        canvas.width = w + 48;
-        canvas.height = h + 48;
-        const context = canvas.getContext("2d");
-        if (!context) break;
-        context.fillStyle = "white";
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(image, 24, 24, w, h);
-        try {
-          token = scanner.decodeFromCanvas(canvas).getText();
-          break;
-        } catch {}
-      }
-      if (!token) throw Error("Unreadable image");
-      setCode(token);
-      await check(token, false);
+      const { decodeTicketImage } = await import("./decode-ticket-image");
+      const result = await decodeTicketImage(url, rotation, crop);
+      decoder = result.decoder;
+      if (!("token" in result) || !result.token) throw Error();
+      setCode(result.token);
+      await check(result.token, false);
     } catch {
+      const operation = await reportFailure(format, decoder);
       setError(
-        "No readable ticket code was found. Crop around the barcode or QR and try again.",
+        (decoder === "image loader"
+          ? "This image could not be opened. Export it as PNG, JPEG or WebP and retry."
+          : "No Escape barcode or QR was readable. Try the original image, select its region, or enter the booking reference below.") +
+          (operation ? " Operation ID " + operation : ""),
       );
     } finally {
       setImageBusy(false);
@@ -117,16 +112,20 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
   }
   function chooseImage(file?: File) {
     if (!file || busy || imageBusy) return;
-    if (
-      !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
-      file.size > 10_000_000
-    ) {
-      setError("Choose a PNG, JPEG or WebP image smaller than 10 MB.");
+    const format = file.type.replace("image/", "");
+    if (!["png", "jpeg", "webp"].includes(format) || file.size > 10_000_000) {
+      setError(
+        "Choose a PNG, JPEG or WebP image smaller than 10 MB. Export PDFs and HEIC photos as PNG or JPEG.",
+      );
       return;
     }
     const url = URL.createObjectURL(file);
+    setAngle(0);
+    setRegion("whole");
+    setImageFormat(format);
     setImageUrl(url);
-    void decodeImage(url);
+    setCode("");
+    void decodeImage(url, 0, "whole", format);
   }
   const video = useRef<HTMLVideoElement>(null);
   const controls = useRef<{ stop: () => void } | null>(null);
@@ -262,16 +261,45 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
           <img
             src={imageUrl}
             alt="Selected ticket image"
-            style={{ maxWidth: "100%", maxHeight: 200, objectFit: "contain" }}
+            className="scan-image-preview"
+            style={{ rotate: angle + "deg" }}
           />
         )}
         {imageBusy && <p role="status">Reading ticket image…</p>}
         {imageUrl && (
           <div className="actions">
+            <label>
+              Crop to image region
+              <select
+                value={region}
+                disabled={imageBusy || busy}
+                onChange={(event) =>
+                  setRegion(event.target.value as ScanRegion)
+                }
+              >
+                <option value="whole">Whole image</option>
+                <option value="top">Top</option>
+                <option value="middle">Middle</option>
+                <option value="bottom">Bottom</option>
+              </select>
+            </label>
             <button
               className="button secondary"
               disabled={imageBusy || busy}
-              onClick={() => void decodeImage(imageUrl)}
+              onClick={() => {
+                const next = (angle + 90) % 360;
+                setAngle(next);
+                void decodeImage(imageUrl, next, region, imageFormat);
+              }}
+            >
+              Rotate image
+            </button>
+            <button
+              className="button secondary"
+              disabled={imageBusy || busy}
+              onClick={() =>
+                void decodeImage(imageUrl, angle, region, imageFormat)
+              }
             >
               Retry image
             </button>

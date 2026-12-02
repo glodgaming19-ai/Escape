@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { recordOperation } from "./operation-diagnostics";
 import { db, localMode } from "./db";
 
 function ticketDeliveryConfig() {
@@ -30,7 +31,10 @@ function ticketDeliveryConfig() {
     whatsapp:
       enabled &&
       Boolean(
-        whatsappToken && /^\d+$/.test(phoneId) && /^[a-z0-9_]+$/.test(template),
+        whatsappToken &&
+        /^\d+$/.test(phoneId) &&
+        /^[a-z0-9_]+$/.test(template) &&
+        /^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language),
       ),
   };
 }
@@ -59,17 +63,67 @@ type Delivery = {
   tracking_hash: string;
 };
 
-async function send(delivery: Delivery) {
+function whatsappTemplate(
+  config: ReturnType<typeof ticketDeliveryConfig>,
+  recipient: string,
+  link: string,
+) {
+  return {
+    messaging_product: "whatsapp",
+    to: recipient.slice(1),
+    type: "template",
+    template: {
+      name: config.template,
+      language: { code: config.language },
+      components: [
+        { type: "body", parameters: [{ type: "text", text: link }] },
+      ],
+    },
+  };
+}
+
+type SendResult = {
+  state: "sent" | "failed" | "pending";
+  reason?: string;
+  http?: number;
+};
+
+async function send(delivery: Delivery): Promise<SendResult> {
   const config = ticketDeliveryConfig();
   const key = deliveryTrackingKey(delivery.reference);
-  if (
-    !key ||
-    createHash("sha256").update(key).digest("hex") !== delivery.tracking_hash
-  )
-    return "failed";
+  if (!key || delivery.tracking_hash.startsWith("deleted-"))
+    return { state: "failed", reason: "The private link is unavailable." };
+  const hash = createHash("sha256").update(key).digest("hex");
+  if (hash !== delivery.tracking_hash) {
+    const client = db();
+    const alias = await client
+      .from("bookings")
+      .update({ delivery_tracking_hash: hash })
+      .eq("id", delivery.booking_id)
+      .eq("tracking_hash", delivery.tracking_hash)
+      .eq("payment", "received")
+      .is("delivery_tracking_hash", null);
+    const { data } = await client
+      .from("bookings")
+      .select("id")
+      .eq("id", delivery.booking_id)
+      .eq("tracking_hash", delivery.tracking_hash)
+      .eq("payment", "received")
+      .eq("delivery_tracking_hash", hash)
+      .maybeSingle();
+    if (alias.error || !data)
+      return {
+        state: "failed",
+        reason: "The private link could not be verified.",
+      };
+  }
   const link = config.origin + "/track#" + key;
   const email = delivery.channel === "email";
-  if (!email && !/^\+91[6-9]\d{9}$/.test(delivery.phone ?? "")) return "failed";
+  if (
+    (!email && !/^\+91[6-9]\d{9}$/.test(delivery.phone ?? "")) ||
+    (email && !delivery.email)
+  )
+    return { state: "failed", reason: "Recipient details are unavailable." };
   let details = "";
   if (email) {
     const { data } = await db()
@@ -120,37 +174,28 @@ async function send(delivery: Delivery) {
                   link +
                   "\n\nKeep this link private.",
               }
-            : {
-                messaging_product: "whatsapp",
-                to: delivery.phone!.slice(1),
-                type: "template",
-                template: {
-                  name: config.template,
-                  language: { code: config.language },
-                  components: [
-                    {
-                      type: "body",
-                      parameters: [{ type: "text", text: link }],
-                    },
-                  ],
-                },
-              },
+            : whatsappTemplate(config, delivery.phone!, link),
         ),
       },
     );
     void response.body?.cancel().catch(() => {});
-    if (response.ok) return "sent";
-    if (
+    if (response.ok) return { state: "sent", http: response.status };
+    const retry =
       delivery.attempts < 4 &&
-      (response.status === 429 || (email && response.status >= 500))
-    )
-      return "pending";
+      (response.status === 429 || (email && response.status >= 500));
+    return {
+      state: retry ? "pending" : "failed",
+      http: response.status,
+      reason: "Provider rejected the request.",
+    };
   } catch {
-    // Resend deduplicates retries. A WhatsApp transport failure may already
-    // have delivered the message, so only explicit rate limiting retries.
-    if (email && delivery.attempts < 4) return "pending";
+    // Email retries use the same provider idempotency key. WhatsApp delivery
+    // cannot be safely retried after an ambiguous transport error.
+    return {
+      state: email && delivery.attempts < 4 ? "pending" : "failed",
+      reason: "Provider response could not be confirmed.",
+    };
   }
-  return "failed";
 }
 
 export async function dispatchTicketDeliveries(bookingId?: string) {
@@ -163,21 +208,31 @@ export async function dispatchTicketDeliveries(bookingId?: string) {
     p_whatsapp: whatsapp,
   });
   if (error) {
-    console.error("Could not claim ticket delivery jobs");
+    await recordOperation(
+      "delivery",
+      "queue claim",
+      "could not claim delivery jobs",
+      error.code,
+    );
     return;
   }
   await Promise.all(
     (data as Delivery[]).map(async (delivery) => {
-      const state = await send(delivery);
+      const { state, reason, http } = await send(delivery);
+      if (reason)
+        await recordOperation(
+          "delivery",
+          delivery.channel + " delivery",
+          reason,
+          http?.toString(),
+        );
       const { error } = await client
         .from("ticket_deliveries")
         .update({
           state,
           sent_at: state === "sent" ? new Date().toISOString() : null,
-          failure_reason:
-            state === "failed"
-              ? "The provider did not confirm acceptance or the recipient details were unavailable."
-              : null,
+          failure_reason: reason ?? null,
+          provider_http_status: http ?? null,
           claim_id: null,
           next_attempt_at: new Date(
             Date.now() + delivery.attempts * 120_000,
@@ -186,7 +241,116 @@ export async function dispatchTicketDeliveries(bookingId?: string) {
         .eq("booking_id", delivery.booking_id)
         .eq("channel", delivery.channel)
         .eq("claim_id", delivery.claim_id);
-      if (error) console.error("Could not record ticket delivery state");
+      if (error)
+        await recordOperation(
+          "delivery",
+          "queue write",
+          "could not record provider result",
+          error.code,
+        );
     }),
   );
+}
+
+export function deliverySettings() {
+  const c = ticketDeliveryConfig();
+  return {
+    presence: {
+      TICKET_DELIVERY_SIGNING_KEY: Boolean(c.key),
+      RESEND_API_KEY: Boolean(c.resendKey),
+      TICKET_EMAIL_FROM: Boolean(c.emailFrom),
+      WHATSAPP_ACCESS_TOKEN: Boolean(c.whatsappToken),
+      WHATSAPP_PHONE_NUMBER_ID: Boolean(c.phoneId),
+      WHATSAPP_TICKET_TEMPLATE: Boolean(c.template),
+      WHATSAPP_TICKET_LANGUAGE: Boolean(
+        process.env.WHATSAPP_TICKET_LANGUAGE?.trim(),
+      ),
+    },
+    signingReady: c.enabled,
+    language: /^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(c.language)
+      ? c.language
+      : "Invalid language code",
+    email: c.email,
+    whatsapp: c.whatsapp,
+  };
+}
+
+export async function deliveryProviderCheck(
+  channel: "email" | "whatsapp",
+  recipient?: string,
+) {
+  const c = ticketDeliveryConfig();
+  if (!c[channel]) {
+    const operationId = await recordOperation(
+      "delivery",
+      channel + " configuration",
+      "required sender configuration is incomplete",
+    );
+    return { status: "Not configured", operationId };
+  }
+  const email = channel === "email";
+  const whatsappUrl = "https://graph.facebook.com/v23.0/" + c.phoneId;
+  const stage =
+    channel + (recipient ? " administrator test" : " provider check");
+  try {
+    const url = email
+      ? "https://api.resend.com/" + (recipient ? "emails" : "domains")
+      : whatsappUrl + (recipient ? "/messages" : "?fields=id");
+    const response = await fetch(url, {
+      method: recipient ? "POST" : "GET",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(7500),
+      headers: {
+        Authorization: "Bearer " + (email ? c.resendKey : c.whatsappToken),
+        "Content-Type": "application/json",
+      },
+      ...(recipient
+        ? {
+            body: JSON.stringify(
+              email
+                ? {
+                    from: c.emailFrom,
+                    to: [recipient],
+                    subject: "Escape Gaming Arena delivery test",
+                    text: "This is an administrator-requested delivery test. No booking or payment was created.",
+                  }
+                : whatsappTemplate(c, recipient, c.origin + "/contact"),
+            ),
+          }
+        : {}),
+    });
+    void response.body?.cancel().catch(() => {});
+    if (response.ok)
+      return {
+        status: recipient
+          ? "Provider accepted the test message"
+          : "Provider check passed",
+        providerStatus: response.status,
+      };
+    if (email && !recipient && response.status === 403)
+      return {
+        status:
+          "Provider reachable. A sending-only key can restrict domain checks. Use a consented test email to check sending.",
+        providerStatus: response.status,
+      };
+    const operationId = await recordOperation(
+      "delivery",
+      stage,
+      "provider rejected the request",
+      String(response.status),
+    );
+    return {
+      status: "Provider rejected the request",
+      providerStatus: response.status,
+      operationId,
+    };
+  } catch {
+    const operationId = await recordOperation(
+      "delivery",
+      stage,
+      "provider connection failed",
+    );
+    return { status: "Provider could not be reached", operationId };
+  }
 }

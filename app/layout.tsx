@@ -1,3 +1,4 @@
+import { PageMotion } from "../components/page-motion";
 import type { Metadata } from "next";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/space-grotesk/wght.css";
@@ -27,7 +28,10 @@ export const metadata: Metadata = {
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        {children}
+        <PageMotion />
+      </body>
     </html>
   );
 }

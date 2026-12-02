@@ -17,7 +17,26 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
     for (const name of (await readdir(folder))
       .filter((n) => n.endsWith(".sql"))
       .sort()) {
-      await db.exec(await readFile(new URL(name, folder), "utf8"));
+      const sql = await readFile(new URL(name, folder), "utf8");
+      await db.exec(sql);
+      if (name.endsWith("_front_desk_operations.sql")) {
+        const payment = sql
+          .split("create function arena_record_offline_payment")[1]
+          .split("create function arena_reverse_offline_payment")[0];
+        await db.exec(
+          "create function arena_record_offline_payment_baseline" + payment,
+        );
+        const body = sql
+          .split("create function arena_front_desk_book")[1]
+          .split("create function arena_infrastructure_health")[0];
+        await db.exec(
+          "create function arena_front_desk_baseline" +
+            body.replace(
+              "arena_record_offline_payment(",
+              "arena_record_offline_payment_baseline(",
+            ),
+        );
+      }
     }
     const { start, day, next, isostart } =
       await first(`select ((now() at time zone 'Asia/Kolkata')::date-1)::text start,
@@ -666,6 +685,114 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
         },
         actor,
       ]);
+    // The booking's five minutes fit before midnight. The old RPC checks
+    // the package's fifteen minutes instead and rejects the same input.
+    const shortened = {
+      reference: "DESK-SHORT",
+      hash: "shortened-private",
+      start: clock("23:55", next),
+      method: "later",
+      name: "Walk-in",
+      plan: "quick",
+      minutes: 5,
+      delivery: "in_person",
+    };
+    await assert.rejects(
+      q("select arena_front_desk_baseline($1,$2)", [shortened, actor]),
+      /Booking details or slot unavailable/,
+    );
+    assert.equal(
+      (
+        await first("select * from arena_front_desk_book($1,$2)", [
+          shortened,
+          actor,
+        ])
+      ).minutes,
+      5,
+    );
+
+    const complimentary = {
+      reference: "DESK-COMP",
+      hash: "original-private",
+      start: clock("22:47", next),
+      method: "complimentary",
+      received: 0,
+      paymentNote: "Owner approved",
+      name: "Walk-in",
+      plan: "quick",
+      minutes: 5,
+      delivery: "in_person",
+    };
+    await assert.rejects(
+      q("select arena_front_desk_baseline($1,$2)", [complimentary, actor]),
+      { code: "23514" },
+    );
+    await assert.rejects(
+      q("select arena_front_desk_book($1,$2)", [
+        { ...complimentary, method: "cash", received: 0 },
+        actor,
+      ]),
+      { code: "P1405", detail: "payment validation" },
+    );
+    const comp = await first("select * from arena_front_desk_book($1,$2)", [
+      complimentary,
+      actor,
+    ]);
+    assert.equal(comp.total, 0);
+    assert.equal(comp.discount, 4900);
+    assert.equal(comp.payment, "received");
+    assert.equal(comp.email, null);
+    assert.equal(
+      (await q("select * from payments where booking_id=$1", [comp.id])).rows
+        .length,
+      0,
+    );
+    assert.equal(
+      (await q("select * from gaming_tickets where booking_id=$1", [comp.id]))
+        .rows.length,
+      1,
+    );
+    assert.equal(
+      (
+        await q("select * from ticket_deliveries where booking_id=$1", [
+          comp.id,
+        ])
+      ).rows.length,
+      0,
+    );
+    await q(
+      "select arena_add_ticket_delivery($1,$2,'email','consented@example.test',$3)",
+      [comp.id, actor, "a".repeat(64)],
+    );
+    const alternative = await first(
+      "select tracking_hash,delivery_tracking_hash,delivery_preference from bookings where id=$1",
+      [comp.id],
+    );
+    assert.equal(alternative.tracking_hash, complimentary.hash);
+    assert.equal(alternative.delivery_tracking_hash, "a".repeat(64));
+    assert.equal(alternative.delivery_preference, "email");
+    await q("select * from arena_claim_ticket_delivery($1,true,false)", [
+      comp.id,
+    ]);
+    await assert.rejects(
+      q(
+        "select arena_add_ticket_delivery($1,$2,'email','changed@example.test',$3)",
+        [comp.id, actor, "a".repeat(64)],
+      ),
+      /already been attempted/,
+    );
+    await q("update bookings set tracking_hash='revoked-private' where id=$1", [
+      comp.id,
+    ]);
+    assert.equal(
+      (
+        await first("select delivery_tracking_hash from bookings where id=$1", [
+          comp.id,
+        ])
+      ).delivery_tracking_hash,
+      null,
+    );
+
     const walkin = await desk("DESK-CASH", clock("22:30", next), "cash", 4900);
     assert.equal(walkin.email, null);
     assert.equal(walkin.payment, "received");
@@ -799,7 +926,22 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       (await first("select arena_infrastructure_health() health")).health
         .database_bytes > 0,
     );
+    assert.equal(
+      (
+        await first(
+          "select has_table_privilege('service_role','arena_operations','SELECT') as permitted",
+        )
+      ).permitted,
+      true,
+    );
     await db.exec("set role anon");
+    await assert.rejects(q("select * from arena_operations"), {
+      code: "42501",
+    });
+    await assert.rejects(
+      q("select * from arena_front_desk_slots('quick',$1,15)", [next]),
+      { code: "42501" },
+    );
     await assert.rejects(q("select * from ticket_deliveries"), {
       code: "42501",
     });
