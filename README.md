@@ -183,3 +183,21 @@ Deploy [Migration 17](supabase/migrations/20261202060000_monitoring_evidence.sql
 No new environment variables are required. Keep the existing `CRON_SECRET` and authenticated maintenance schedule configured if you want run evidence. Deployment version appears when Vercel supplies `VERCEL_GIT_COMMIT_SHA`. System Health reports the last verified webhook payment from the payment ledger, the last maintenance outcomes observed since this migration, and provider acceptance rather than inbox delivery. Database and object quotas remain unavailable without plan data. Storage numbers describe object metadata.
 
 Tracking offers a light **Booking receipt** PDF and a separate **Gaming admission pass**. Print from a PDF viewer. The pass includes an admission Code 128 and an alternative QR, while the paid receipt carries no scannable payment code. Use the original digital pass or a high-resolution print if a photo of the dense barcode has lost detail. A zero-cost booking states **No payment required** and keeps its normal ticket and receipt.
+
+### Customer portal and availability update
+
+Apply `supabase/migrations/20261203000000_customer_portal_availability.sql` once in
+the Supabase SQL Editor after the preceding migrations. This adds service-only
+verification/session storage, a customer ownership lookup, and a read-only
+availability quoting path with the same reservation checks and existing cleanup.
+The availability endpoint can use the prior RPCs until the new migration is applied.
+The promotional carousel uses the existing website settings row.
+
+For verified access, set `ESCAPE_PORTAL_SECRET` to a dedicated random value such as
+the output of `openssl rand -hex 32`. Configure the existing `RESEND_API_KEY` and a
+Resend-verified sender in `ESCAPE_PORTAL_EMAIL_FROM` or `TICKET_EMAIL_FROM`.
+Keep these server-side. Email codes expire after 10 minutes, are single-use, and
+allow up to five attempts before a new code is needed. Verified sessions expire
+after 30 minutes. Staff handle delivery and booking-change requests through the
+existing support workflow. Mobile OTP is not configured by this release. The
+existing private tracking links still work without the new email settings.

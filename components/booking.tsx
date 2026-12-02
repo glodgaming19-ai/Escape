@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { SlotSearch } from "./slot-search";
 import { BookingConfirmation, BookingSchedule } from "./booking-confirmation";
 import { passArtwork } from "../lib/payment-display";
 import { TriangleAlert } from "lucide-react";
@@ -409,11 +410,18 @@ export function Booking({
     [plan, setPlan] = useState(pre?.id || ""),
     [date, setDate] = useState(initialDate || ""),
     [slot, setSlot] = useState<Slot>(),
-    [slots, setSlots] = useState<Slot[]>([]),
     [days, setDays] = useState<Record<string, Availability>>({});
   const [calendarReady, setCalendarReady] = useState(false);
   const [calendarNext, setCalendarNext] = useState<Availability | null>(null);
-  const [availability, setAvailability] = useState<Availability>();
+  const [slotResult, setSlotResult] = useState<{ key: string; availability?: Availability; error?: string }>();
+  const [slotRetry, retrySlots] = useState(0);
+  const slotKey = JSON.stringify([plan, date, slotRetry]);
+  const availability = slotResult?.key === slotKey ? slotResult.availability : undefined;
+  const slotError = slotResult?.key === slotKey ? slotResult.error : undefined;
+  const checkingSlots = step === 3 && slotResult?.key !== slotKey;
+  const slots = availability?.slots ?? [];
+  const customRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => customRequest.current?.abort(), [plan, date, step]);
   const [error, setError] = useState(""),
     [loading, setLoading] = useState(false),
     [receipt, setReceipt] = useState<{
@@ -535,6 +543,9 @@ export function Booking({
       : null;
   async function useCustomTime() {
     if (!customStart || !customEnd) return;
+    customRequest.current?.abort();
+    const controller = new AbortController();
+    customRequest.current = controller;
     setLoading(true);
     setError("");
     try {
@@ -543,8 +554,9 @@ export function Booking({
         plan,
         start: customStart.toISOString(),
       });
-      const r = await fetch("/api/arena?" + query, { cache: "no-store" });
+      const r = await fetch("/api/arena?" + query, { cache: "no-store", signal: controller.signal });
       const next = await r.json();
+      if (controller.signal.aborted) return;
       if (!r.ok || next?.state !== "available")
         throw Error(
           next?.error || "This start time is unavailable. Try another time.",
@@ -552,9 +564,9 @@ export function Booking({
       setSlot(next);
       go(4);
     } catch (e) {
-      setError((e as Error).message);
+      if (!controller.signal.aborted) setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (customRequest.current === controller) setLoading(false);
     }
   }
   const rentalSchedule = rental ? config.rental : null;
@@ -598,6 +610,7 @@ export function Booking({
     fetch("/api/arena?" + params, { signal: ctrl.signal })
       .then(async (response) => {
         const data = await response.json();
+        if (ctrl.signal.aborted) return;
         if (!response.ok) throw Error(data.error);
         setDays(
           Object.fromEntries(data.days.map((v: Availability) => [v.day, v])),
@@ -620,34 +633,23 @@ export function Booking({
     initialDate,
   ]);
   useEffect(() => {
-    if (!online || !plan || !date || step !== 3) return;
-    const ctrl = new AbortController();
-    setLoading(true);
-    setSlots([]);
-    setAvailability(undefined);
-    fetch(
-      "/api/arena?action=slots&date=" +
-        encodeURIComponent(date) +
-        "&plan=" +
-        encodeURIComponent(plan),
-      { signal: ctrl.signal },
-    )
-      .then(async (r) => {
-        const v = await r.json();
-        if (!r.ok) throw Error(v.error);
-        setAvailability(v);
-        setSlots(v.slots);
+    if (!online || !plan || !date || step !== 3 || slotResult?.key === slotKey) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ action: "slots", date, plan });
+    fetch("/api/arena?" + query, { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error);
+        if (!controller.signal.aborted) setSlotResult({ key: slotKey, availability: result });
       })
-      .catch((e) => {
-        if (!ctrl.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false);
+      .catch((cause) => {
+        if (!controller.signal.aborted) setSlotResult({ key: slotKey, error: cause.message || "Could not check available times." });
       });
-    return () => ctrl.abort();
-  }, [date, plan, online, step]);
+    return () => controller.abort();
+  }, [date, plan, online, step, slotKey, slotResult?.key]);
   function selectDate(day: string) {
     setDate(day);
+    retrySlots((n) => n + 1);
     setCustomTime("");
     setSlot(undefined);
     go(3);
@@ -844,18 +846,18 @@ export function Booking({
     );
   const steps = ["Platform", "Package", "Date", "Time", "Details", "Review"];
   return (
-    <div className="panel booking-panel">
+    <div className="panel booking-panel guided-booking">
       <progress
         className="booking-progress"
         aria-label="Booking progress"
-        max={8}
+        max={steps.length}
         value={step + 1}
       />
       <ol className="steps">
         {steps.map((s, i) => (
           <li key={s} aria-current={i === step ? "step" : undefined}>
             <button disabled={i >= step} onClick={() => go(i)}>
-              {s}
+              {i < step && <CheckCircle2 size={14} aria-hidden="true" />} {s}
             </button>
           </li>
         ))}
@@ -875,7 +877,7 @@ export function Booking({
               </small>
             )}
           </div>
-          <strong>{money(planTotal(selected))}</strong>
+          <strong>{money(currentCoupon?.total ?? planTotal(selected))}</strong>
           <button type="button" className="text-link" onClick={() => go(1)}>
             Change plan
           </button>
@@ -914,7 +916,7 @@ export function Booking({
         {step === 1 && (
           <>
             <h2>Choose a package</h2>
-            <div className="selection">
+            <div className="selection booking-package-grid">
               {plans
                 .filter((p) => p.platform === platform && p.active)
                 .map((p) => (
@@ -932,8 +934,9 @@ export function Booking({
                       go(2);
                     }}
                   >
-                    {p.name}
-                    <small>{duration(p.minutes)}</small>
+                    <img src={passArtwork(p.id, p.platform)} alt="" width={414} height={231} loading="lazy" />
+                    <span>{p.name}</span>
+                    <small>{p.booking_mode === "rental" ? "Take-home rental" : p.platform.toUpperCase() + " · On-site"} · {duration(p.minutes)}</small>
                     <strong>{money(planTotal(p))}</strong>
                   </button>
                 ))}
@@ -1031,15 +1034,11 @@ export function Booking({
               {label(date)} · {duration(selected?.minutes || 0)} · IST
             </p>
             {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
-            {loading ? (
-              <div className="skeleton" aria-label="Loading time slots" />
-            ) : (
-              availability?.reason && (
-                <p role="status">
-                  {availabilityMessage(availability.reason, availability)}
-                </p>
-              )
-            )}
+            {checkingSlots && <SlotSearch />}
+            {slotError && <div className="actions"><p role="alert" className="error">{slotError}</p>
+              <button type="button" className="button secondary" onClick={() => retrySlots((n) => n + 1)}>Retry time slots</button>
+            </div>}
+            {!checkingSlots && availability?.reason && <p role="status">{availabilityMessage(availability.reason, availability)}</p>}
             {availability?.next && (
               <div className="actions">
                 <button
@@ -1051,29 +1050,21 @@ export function Booking({
                 <span>Next available {nextSlotLabel(availability.next)}</span>
               </div>
             )}
-            <div className="slot-grid">
-              {slots.map((s) => (
-                <button
-                  key={s.starts_at}
-                  className="panel"
-                  aria-pressed={s.starts_at === slot?.starts_at}
-                  disabled={s.state !== "available"}
-                  onClick={() => {
-                    setSlot(s);
-                    go(4);
-                  }}
-                >
-                  {time(s.starts_at)}
-                  <small>
-                    {s.state === "available"
-                      ? rental
-                        ? "Return " + ist(s.ends_at)
-                        : "Ends " + time(s.ends_at)
-                      : s.state}
-                  </small>
-                </button>
-              ))}
-            </div>
+            {(["Morning", "Afternoon", "Evening"] as const).map((period, index) => {
+              const group = slots.filter((item) => {
+                const hour = (new Date(item.starts_at).getUTCHours() + 5 + (new Date(item.starts_at).getUTCMinutes() >= 30 ? 1 : 0)) % 24;
+                return (hour < 12 ? 0 : hour < 17 ? 1 : 2) === index;
+              });
+              return group.length > 0 && <section className="slot-period" key={period}>
+                <h3>{period}</h3>
+                <div className="slot-grid">{group.map((item) => <button key={item.starts_at} type="button" className="panel"
+                  aria-pressed={item.starts_at === slot?.starts_at} disabled={item.state !== "available"}
+                  onClick={() => { setSlot(item); go(4); }}>
+                  {time(item.starts_at)}
+                  <small>{rental ? "Return " + ist(item.ends_at) : "Ends " + time(item.ends_at)}</small>
+                </button>)}</div>
+              </section>;
+            })}
             <form
               className="panel preferred-time"
               onSubmit={(e) => {
@@ -1464,6 +1455,13 @@ export function Tracking() {
     setError("");
     setResult(undefined);
     const ref = k.trim().split("#").at(-1) ?? "";
+    if (/^ESC-[A-Z0-9-]+$/i.test(ref)) {
+      active.current = "";
+      setActiveKey("");
+      setBusy(false);
+      setError("To use a booking reference, verify your email in Find my bookings and search for the reference.");
+      return;
+    }
     active.current = ref;
     setActiveKey("");
     setSnapshotState(undefined);
@@ -1488,7 +1486,7 @@ export function Tracking() {
   useEffect(() => {
     function trackHash() {
       const value = window.location.hash.slice(1);
-      if (value && active.current !== value) {
+      if (/^[a-f0-9]{64}$/i.test(value) && active.current !== value) {
         setKey(value);
         void lookup(value);
       }
@@ -1522,6 +1520,7 @@ export function Tracking() {
           {busy ? "Checking…" : "Track Booking"}
         </button>
       </form>
+      <p>Have a booking reference? <a className="text-link" href="#find-bookings">Verify your email to search your bookings</a>.</p>
       {error && (
         <p className="error" role="alert">
           {error}

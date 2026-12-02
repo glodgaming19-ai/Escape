@@ -1,3 +1,5 @@
+import { readAvailability } from "../../../lib/availability-read";
+import { customerSession } from "../../../lib/customer-portal";
 import { promoError } from "../../../lib/booking-promo";
 import { availabilityMessage } from "../../../lib/availability";
 import { createHash, randomBytes } from "node:crypto";
@@ -72,6 +74,20 @@ async function tracked(key: string, allowDeliveryLink = false) {
     .maybeSingle();
   return alias.error?.code === "42703" ? primary : alias;
 }
+const bookingSelector = z.string().trim().regex(/^(?:[0-9a-f-]{36}|ESC-[A-Z0-9-]{6,48})$/i);
+async function bookingAccess(req: NextRequest, body: { key?: unknown; booking?: unknown }, allowDeliveryLink: boolean) {
+  if (body.booking !== undefined) {
+    const selector = bookingSelector.safeParse(body.booking);
+    const session = allowedOrigin(req, true) && await customerSession(req);
+    if (!selector.success || !session) return { data: null, error: false, unauthorized: !session };
+    const response = await db().rpc("arena_owned_bookings", { p_email: session.email, p_selector: selector.data })
+      .select(safeFields).maybeSingle();
+    return { ...response, unauthorized: false };
+  }
+  const key = token.safeParse(body.key);
+  if (!key.success) return { data: null, error: false, unauthorized: true };
+  return { ...await tracked(key.data, allowDeliveryLink), unauthorized: false };
+}
 function canPay(booking: {
   payment_required: boolean;
   payment: string;
@@ -91,10 +107,10 @@ function canPay(booking: {
   );
 }
 
-async function bookingSnapshot(key: string) {
-  const { data: booking, error } = await tracked(key, true);
+async function bookingSnapshot(req: NextRequest, body: { key?: unknown; booking?: unknown }) {
+  const { data: booking, error, unauthorized } = await bookingAccess(req, body, true);
   if (error || !booking)
-    return { booking: null, error: Boolean(error), gateway: null };
+    return { booking: null, error: Boolean(error), gateway: null, unauthorized };
   // Keep looking up a previous gateway order after offline settlement or cancellation.
   const gateway = await db()
     .from("gateway_orders")
@@ -102,9 +118,10 @@ async function bookingSnapshot(key: string) {
     .eq("booking_id", booking.id)
     .eq("purpose", "booking")
     .maybeSingle();
-  return { booking, error: Boolean(gateway.error), gateway: gateway.data };
+  return { booking, error: Boolean(gateway.error), gateway: gateway.data, unauthorized: false };
 }
 export async function GET(req: NextRequest) {
+  const started = performance.now();
   if (!configured())
     return fail("Live booking is temporarily unavailable.", 503);
   const { searchParams: q } = req.nextUrl;
@@ -144,6 +161,8 @@ export async function GET(req: NextRequest) {
     if (!(await limit(req, "slots", 180)))
       return fail("Please try again later.", 429);
     const client = db();
+    const fast = await readAvailability(client, { p_kind: "time", p_plan: input.data.plan, p_start: input.data.start }, started);
+    if (fast) return fast;
     await client.rpc("arena_expire_checkout");
     await client.rpc("arena_expire_extensions");
     const { data, error } = await client.rpc("arena_availability_at", {
@@ -183,6 +202,14 @@ export async function GET(req: NextRequest) {
     if (!(await limit(req, calendar ? "days" : "slots", calendar ? 60 : 180)))
       return fail("Please try again in a few minutes.", 429);
     const client = db();
+    const selected = input.data;
+    const fast = await readAvailability(client, {
+      p_kind: calendar ? "calendar" : "day", p_plan: selected.plan, p_first: selected.first,
+      p_last: selected.last,
+      p_preferred: selected.preferred && selected.preferred >= selected.first && selected.preferred <= selected.last
+        ? selected.preferred : undefined,
+    }, started);
+    if (fast) return fast;
     await client.rpc("arena_expire_checkout");
     await client.rpc("arena_expire_extensions");
     const { first, last, plan, preferred } = input.data;
@@ -463,9 +490,8 @@ export async function POST(req: NextRequest) {
       : out({ ok: true });
   }
   if (action === "booking status" || action === "gateway status") {
-    const key = token.safeParse(body.key);
-    if (!key.success) return fail("Use your private booking link.");
-    let snapshot = await bookingSnapshot(key.data);
+    let snapshot = await bookingSnapshot(req, body);
+    if (snapshot.unauthorized) return fail("Use a private booking link or verify your email.", 401);
     if (snapshot.error) return fail("Could not check the booking status.", 503);
     if (!snapshot.booking) return fail("Booking not found.", 404);
     const payable = () => Boolean(snapshot.booking && canPay(snapshot.booking));
@@ -528,7 +554,7 @@ export async function POST(req: NextRequest) {
         } catch {
           // Local booking state stays available during a provider outage.
         }
-        const current = await bookingSnapshot(key.data);
+        const current = await bookingSnapshot(req, body);
         if (current.booking && !current.error) snapshot = current;
       }
     }
@@ -536,8 +562,17 @@ export async function POST(req: NextRequest) {
   }
   if (action === "payment" || action === "giveaway") {
     const key = token.safeParse(body.key);
-    if (!key.success) return fail("Use your private booking link to continue.");
+    let paymentHash = key.success ? hash(key.data) : null;
+    if (action === "payment" && body.booking !== undefined) {
+      const { data } = await bookingAccess(req, body, false);
+      if (!data) return fail("Booking not found.", 404);
+      const session = await customerSession(req);
+      if (!session) return fail("Verify your email again.", 401);
+      const { data: row } = await client.rpc("arena_owned_bookings", { p_email: session.email, p_selector: data.id }).select("tracking_hash").maybeSingle();
+      paymentHash = row?.tracking_hash ?? null;
+    }
     if (action === "payment") {
+      if (!paymentHash) return fail("Use your private booking link to continue.");
       const reference = z
         .string()
         .trim()
@@ -546,7 +581,7 @@ export async function POST(req: NextRequest) {
       if (!reference.success)
         return fail("Enter the 12-digit UPI reference (UTR).");
       const { error } = await client.rpc("arena_submit_upi", {
-        p_hash: hash(key.data),
+        p_hash: paymentHash,
         p_reference: reference.data,
       });
       return error
@@ -556,6 +591,7 @@ export async function POST(req: NextRequest) {
           )
         : out({ ok: true });
     }
+    if (!key.success) return fail("Use your private booking link to continue.");
     if (body.eligible !== true) return fail("Accept the giveaway rules first.");
     const { error } = await client.rpc("arena_enter_after_play", {
       p_hash: hash(key.data),
@@ -619,32 +655,35 @@ export async function POST(req: NextRequest) {
     action === "invoice" ||
     action === "ticket pdf"
   ) {
-    const input = token.safeParse(body.key);
-    if (!input.success) return fail("Enter a valid tracking key.");
-    await client.rpc("arena_expire_checkout");
-    const { data, error } = await tracked(input.data, action !== "change");
+    if (action === "track" && token.safeParse(body.key).success) await client.rpc("arena_expire_checkout");
+    const { data, error, unauthorized } = await bookingAccess(req, body, action !== "change");
+    if (unauthorized) return fail("Use a private tracking link or verify your email.", 401);
     if (error) return fail("Could not load this booking.", 503);
     if (!data) return fail("Booking not found.", 404);
     if (action === "change") {
       const change = z
         .object({
-          kind: z.enum(["cancellation", "rescheduling"]),
+          kind: z.enum(["cancellation", "rescheduling", "delivery"]),
           message: detail,
         })
         .safeParse(body);
       if (
         !change.success ||
-        ![
+        (change.data.kind === "delivery"
+          ? body.booking === undefined || data.payment !== "received" ||
+            !["confirmed", "ready", "rescheduled", "started"].includes(data.status)
+          : ![
           "pending",
           "under review",
           "confirmed",
           "ready",
           "rescheduled",
-        ].includes(data.status)
+        ].includes(data.status))
       )
         return fail("This booking cannot accept that request.");
       const { error: e } = await client.from("inbox").insert({
         kind: change.data.kind,
+        ...(change.data.kind === "delivery" ? { kind: "contact", name: data.name } : {}),
         message: change.data.message,
         booking_id: data.id,
       });

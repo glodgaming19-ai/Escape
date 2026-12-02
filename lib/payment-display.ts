@@ -25,12 +25,13 @@ const art: Record<string, string> = {
   "ps5-8h": "ps5-8h",
   "ps5-10h": "ps5-10h",
   "ps5-12h": "ps5-12h",
-  "ps5-24h": "ps5-24h",
+  "ps5-24h": "ps5-24h-hd",
 };
 export function passArtwork(plan?: string | null, platform?: string) {
   return (
     "/packages/" +
-    (art[plan ?? ""] ?? (platform === "pc" ? "platform-pc" : "platform-ps5")) +
+    (art[plan ?? ""] ??
+      (platform === "pc" ? "platform-pc-hd" : "platform-ps5-hd")) +
     ".webp"
   );
 }

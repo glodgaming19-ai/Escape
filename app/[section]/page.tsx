@@ -1,6 +1,8 @@
 import { Phone } from "lucide-react";
 import { contactPhoneLabel } from "../../lib/content";
 import Link from "next/link";
+import { PageBanner } from "../../components/page-banner";
+import { CustomerPortal } from "../../components/customer-portal";
 import { notFound } from "next/navigation";
 import { CustomBooking } from "../../components/custom-booking";
 import { checkoutMode } from "../../lib/checkout";
@@ -57,12 +59,7 @@ export default async function Section({ params, searchParams }: Props) {
   };
   return (
     <Shell data={data}>
-      <section className="page-head">
-        <div className="wrap">
-          <span className="eyebrow">ESCAPE GAMING ARENA</span>
-          <h1>{names[section]}</h1>
-        </div>
-      </section>
+      <PageBanner page={section} title={names[section]} />
       {section === "gaming" && (
         <section className="section wrap">
           <PlatformCards />
@@ -77,7 +74,7 @@ export default async function Section({ params, searchParams }: Props) {
       )}
       {section === "pricing" && <PriceSection data={data} />}
       {section === "offers" && <OfferSection data={data} all />}
-      {section === "events" && <EventSection data={data} />}
+      {section === "events" && <EventSection data={data} standalone />}
       {section === "book" && (
         <section className="section wrap">
           <nav className="booking-modes" aria-label="Booking type">
@@ -113,6 +110,7 @@ export default async function Section({ params, searchParams }: Props) {
       {section === "track" && (
         <section className="section wrap">
           <Tracking />
+          <CustomerPortal />
         </section>
       )}
       {section === "contact" && (

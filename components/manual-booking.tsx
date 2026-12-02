@@ -1,4 +1,5 @@
 "use client";
+import { SlotSearch } from "./slot-search";
 
 import { useEffect, useState } from "react";
 import {
@@ -73,7 +74,12 @@ export function ManualBooking({
   const plan = active.find((p) => p.id === packageId);
   const rental = plan?.booking_mode === "rental";
   const periodStart = (rental ? config.rental?.start : null) ?? config.start;
-  const slot = slots.find((s) => s.starts_at === start);
+  const requestKey = JSON.stringify([packageId, day, minutes, customTime, override, refreshCount]);
+  const [resolvedKey, setResolvedKey] = useState("");
+  const current = requestKey === resolvedKey;
+  const usableSlots = current ? slots : [];
+  const checking = Boolean(packageId && customTime !== "" && (!minutes || Number(minutes) >= 1 && Number(minutes) <= 1440) && (!current || loading));
+  const slot = usableSlots.find((s) => s.starts_at === start);
   const total =
     (slot?.total ?? (plan ? planTotal(plan) : 0)) -
     Math.round(Number(discount) * 100) +
@@ -113,6 +119,7 @@ export function ManualBooking({
         if (!response.ok) throw Error(data.error);
         if (controller.signal.aborted) return;
         setNextDate(data.next ?? null);
+        setResolvedKey(requestKey);
         if (!day) {
           setDay(
             data.next?.day ??
@@ -131,6 +138,9 @@ export function ManualBooking({
         );
       } catch {
         if (!controller.signal.aborted) {
+          setResolvedKey(requestKey);
+          setAvailability(undefined);
+          setNextDate(null);
           setAvailabilityError(
             "Live availability could not be checked. Refresh to try again.",
           );
@@ -155,6 +165,7 @@ export function ManualBooking({
     override,
     periodStart,
     rental,
+    requestKey,
   ]);
 
   const fieldError = (name: string) =>
@@ -483,7 +494,7 @@ export function ManualBooking({
                     onChange={(e) => setStart(e.target.value)}
                   >
                     <option value="">Choose an available time</option>
-                    {slots.map((s) => (
+                    {usableSlots.map((s) => (
                       <option key={s.starts_at} value={s.starts_at}>
                         {timeLabel(s.starts_at)}
                       </option>
@@ -506,21 +517,22 @@ export function ManualBooking({
                 {fieldError("start")}
               </label>
             </div>
-            {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
+            {checking && <SlotSearch />}
+            {current && hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
             <div className="actions">
               <p role="status">
                 {loading
                   ? "Checking live availability…"
-                  : availabilityError ||
-                    (availability?.reason
+                  : (current && availabilityError) ||
+                    (current && availability?.reason
                       ? availabilityMessage(availability.reason, availability)
-                      : slots.length
+                      : usableSlots.length
                         ? "Live availability checked"
                         : customTime === ""
                           ? "Enter a start time to check availability"
                           : "")}
               </p>
-              {nextDate && (
+              {current && nextDate && (
                 <>
                   <button
                     type="button"

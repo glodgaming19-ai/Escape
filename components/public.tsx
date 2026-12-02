@@ -22,7 +22,9 @@ import {
   PlatformCards,
   MobileBookLink,
 } from "./ui";
+import { eligibleOffers, slideshowDefaults } from "../lib/slideshow";
 import { content } from "../lib/db";
+import { passArtwork } from "../lib/payment-display";
 import { money, duration, planTotal } from "../lib/content";
 export type Arena = Awaited<ReturnType<typeof content>>;
 export function Shell({
@@ -97,65 +99,34 @@ export function OfferSection({
   data: Arena;
   all?: boolean;
 }) {
-  const now = Date.now();
-  const expired =
-    now >= Date.parse(data.settings.end + "T00:00:00+05:30") + 86400000;
-  const slides = (
-    data.offers as ((typeof data.offers)[number] & {
-      start?: string;
-      end?: string;
-    })[]
-  ).filter(
-    (s) =>
-      s.active &&
-      (!expired || !!s.end) &&
-      (!s.start || Date.parse(s.start) <= now) &&
-      (!s.end || Date.parse(s.end) > now),
-  );
+  const surface = all ? "offers" : "home";
+  const config = data.slideshow ?? slideshowDefaults;
+  if (!config[surface])
+    return all ? (
+      <p className="section wrap">There are no featured offers to show.</p>
+    ) : null;
+  const expiry = data.slideshow
+    ? undefined
+    : Date.parse(data.settings.end + "T00:00:00+05:30") + 86400000;
+  const slides = eligibleOffers(data.offers, surface, Date.now(), expiry);
   return (
     <section className="section wrap featured-offers" id="offers">
-      <div className="section-row">
-        <Heading label="FESTIVAL SPECIALS" title="Featured offers" />
-        {!all && (
+      {!all && (
+        <div className="section-row">
+          <Heading label="FESTIVAL SPECIALS" title="Featured offers" />
           <Link className="text-link" href="/offers">
             View all offers <ArrowRight size={16} />
           </Link>
-        )}
-      </div>
-      <Carousel slides={slides} />
-      {!slides.length && <p>No offers are active right now.</p>}
-      {all && (
-        <div className="event-grid">
-          {slides.map((s) => (
-            <article className="panel" key={s.title}>
-              <h3>{s.title}</h3>
-              <p>{s.text}</p>
-              <Link className="text-link" href={s.href}>
-                {s.button} <ArrowRight size={16} />
-              </Link>
-            </article>
-          ))}
         </div>
+      )}
+      {slides.length ? (
+        <Carousel slides={slides} config={config} standalone={all} />
+      ) : (
+        <p>No offers are active right now.</p>
       )}
     </section>
   );
 }
-const packageArtwork: Record<string, string> = {
-  quick: "quick",
-  mini: "mini",
-  standard: "standard",
-  "ps5-2h": "ps5-2h",
-  marathon: "marathon",
-  "ps5-4h": "ps5-4h",
-  ultimate: "ultimate",
-  "ps5-6h": "ps5-6h",
-  "ps5-8h": "ps5-8h",
-  "ps5-10h": "ps5-10h",
-  "ps5-12h": "ps5-12h",
-  "ps5-24h": "ps5-24h",
-  minecraft: "minecraft",
-};
-
 export function PriceSection({ data }: { data: Arena }) {
   const hourly = data.plans.find(
     (p) => p.id === "standard" && p.minutes === 60 && p.active,
@@ -193,9 +164,11 @@ export function PriceSection({ data }: { data: Arena }) {
               .sort((a, b) => a.minutes - b.minutes)
               .map((p, i) => {
                 const flagship = p.minutes === 1440;
-                const seed = packageArtwork[p.id];
                 const customImage =
                   p.image &&
+                  !(
+                    p.id === "ps5-24h" && p.image === "/packages/ps5-24h.webp"
+                  ) &&
                   ![
                     "/hero.webp",
                     "/marathon.webp",
@@ -204,10 +177,7 @@ export function PriceSection({ data }: { data: Arena }) {
                   ].includes(p.image);
                 const art = customImage
                   ? p.image!
-                  : "/packages/" +
-                    (seed ??
-                      (platform === "pc" ? "platform-pc" : "platform-ps5")) +
-                    ".webp";
+                  : passArtwork(p.id, p.platform);
                 const price = planTotal(p);
                 const saving =
                   platform === "ps5" && p.minutes >= 180
@@ -253,8 +223,9 @@ export function PriceSection({ data }: { data: Arena }) {
                             alt: "",
                             fill: true,
                             unoptimized: art.startsWith("https:"),
-                            sizes:
-                              "(max-width: 540px) 92vw, (max-width: 940px) 46vw, 400px",
+                            sizes: flagship
+                              ? "(max-width: 760px) 92vw, (max-width: 1240px) 50vw, 620px"
+                              : "(max-width: 540px) 92vw, (max-width: 940px) 46vw, 400px",
                           }).props}
                         />
                       )}
@@ -352,56 +323,78 @@ export function PriceSection({ data }: { data: Arena }) {
     </section>
   );
 }
-export function EventSection({ data }: { data: Arena }) {
+export function EventSection({
+  data,
+  standalone = false,
+}: {
+  data: Arena;
+  standalone?: boolean;
+}) {
   return (
     <section className="section wrap">
-      <Heading label="FESTIVAL LINEUP" title="Events at Escape" />
+      {!standalone && (
+        <Heading label="FESTIVAL LINEUP" title="Events at Escape" />
+      )}
       <div className="event-grid">
-        {data.events.map((e) => (
-          <article className="panel" key={e.title}>
-            {e.image ? (
-              <img
-                className="event-image"
-                src={e.image}
-                alt=""
-                loading="lazy"
-              />
-            ) : (
-              <CalendarDays className="accent" />
-            )}
-            {e.date && (
-              <p className="eyebrow">
-                {new Intl.DateTimeFormat("en-IN", {
-                  day: "numeric",
-                  month: "long",
-                  timeZone: "UTC",
-                }).format(new Date(e.date))}
-              </p>
-            )}
-            <h3>{e.title}</h3>
-            <p>{e.text}</p>
-            {(e.start || e.end) && (
-              <p>{[e.start, e.end].filter(Boolean).join(" – ")} IST</p>
-            )}
-            {typeof e.registration === "boolean" && (
-              <p>
-                {e.registration ? "Registration open" : "Registration closed"}
-              </p>
-            )}
-            {(e.eligibility || e.rules || e.participants || e.prize) && (
-              <details>
-                <summary>Event information</summary>
-                {e.eligibility && <p>{e.eligibility}</p>}
-                {e.rules && <p>{e.rules}</p>}
-                {e.participants && <p>Capacity {e.participants}</p>}
-                {e.prize && <p>{e.prize}</p>}
-              </details>
-            )}
-            <Link className="text-link" href={e.href}>
-              Explore event <ArrowRight size={16} />
-            </Link>
-          </article>
-        ))}
+        {data.events.map((e) => {
+          const daysToGo = e.date
+            ? Math.ceil(
+                (Date.parse(e.date + "T00:00:00+05:30") - Date.now()) /
+                  86400000,
+              )
+            : 0;
+          return (
+            <article className="panel" key={e.title}>
+              {e.image ? (
+                <img
+                  className="event-image"
+                  src={e.image}
+                  alt=""
+                  loading="lazy"
+                />
+              ) : (
+                <CalendarDays className="accent" />
+              )}
+              {e.date && (
+                <p className="eyebrow">
+                  <time dateTime={e.date}>
+                    {new Intl.DateTimeFormat("en-IN", {
+                      day: "numeric",
+                      month: "long",
+                      timeZone: "UTC",
+                    }).format(new Date(e.date))}
+                  </time>
+                  {daysToGo > 0 &&
+                    " · " +
+                      daysToGo +
+                      (daysToGo === 1 ? " day to go" : " days to go")}
+                </p>
+              )}
+              {standalone ? <h2>{e.title}</h2> : <h3>{e.title}</h3>}
+              <p>{e.text}</p>
+              {(e.start || e.end) && (
+                <p>{[e.start, e.end].filter(Boolean).join(" – ")} IST</p>
+              )}
+              {typeof e.registration === "boolean" && (
+                <p>
+                  {e.registration ? "Registration open" : "Registration closed"}
+                </p>
+              )}
+              {(e.eligibility || e.rules || e.participants || e.prize) && (
+                <details>
+                  <summary>Event information</summary>
+                  {e.eligibility && <p>{e.eligibility}</p>}
+                  {e.rules && <p>{e.rules}</p>}
+                  {e.participants && <p>Capacity {e.participants}</p>}
+                  {e.prize && <p>{e.prize}</p>}
+                </details>
+              )}
+              <Link className="text-link" href={e.href}>
+                Explore event <ArrowRight size={16} />
+              </Link>
+            </article>
+          );
+        })}
       </div>
     </section>
   );

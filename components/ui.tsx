@@ -1,5 +1,13 @@
 "use client";
 import Link from "next/link";
+import Image from "next/image";
+import {
+  initialOffer,
+  nextOffer,
+  slideshowDefaults,
+  type Offer,
+  type Slideshow,
+} from "../lib/slideshow";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import {
@@ -17,7 +25,7 @@ import {
   Play,
   X,
 } from "lucide-react";
-import { contactPhoneLabel, offers, settings } from "../lib/content";
+import { contactPhoneLabel, settings } from "../lib/content";
 import { ArenaAudio } from "./arena-audio";
 export const links = [
   ["Home", "/"],
@@ -196,11 +204,20 @@ export function Countdown({ start, end }: { start: string; end: string }) {
     </div>
   );
 }
-type Slide = (typeof offers)[number] & { mobile?: string };
-export function Carousel({ slides }: { slides: Slide[] }) {
-  const [index, setIndex] = useState(0);
+export function Carousel({
+  slides,
+  config = slideshowDefaults,
+  preview = false,
+  standalone = false,
+}: {
+  slides: Offer[];
+  config?: Slideshow;
+  preview?: boolean;
+  standalone?: boolean;
+}) {
+  const [index, setIndex] = useState(() => initialOffer(slides));
   const [previous, setPrevious] = useState<number>();
-  const [paused, setPaused] = useState(false);
+  const [intent, setIntent] = useState<"auto" | "play" | "pause">("auto");
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -210,12 +227,21 @@ export function Carousel({ slides }: { slides: Slide[] }) {
   const element = useRef<HTMLElement>(null);
   const bar = useRef<HTMLSpanElement>(null);
   const touch = useRef<{ x: number; y: number } | undefined>(undefined);
-  const interval = 6200;
-  const clock = useRef({ index: -1, remaining: interval });
   const count = slides.length;
-  const current = count ? index % count : 0;
+  const current = Math.min(index, Math.max(0, count - 1));
+  const interval = (slides[current]?.seconds ?? config.seconds) * 1000;
+  const clock = useRef({ index: -1, duration: interval, remaining: interval });
+  const canAdvance = count > 1 && (config.loop || current < count - 1);
+  const enabled =
+    intent === "play" || (intent === "auto" && config.autoplay && !reduced);
   const playing =
-    count > 1 && !paused && !hover && !focused && visible && inView && !reduced;
+    canAdvance &&
+    enabled &&
+    visible &&
+    inView &&
+    (intent === "play" || (!hover && !focused));
+  const showProgress = config.progress && !reduced;
+  const navigationFallback = !config.arrows && !config.indicators;
 
   useEffect(() => {
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -229,7 +255,7 @@ export function Carousel({ slides }: { slides: Slide[] }) {
       "IntersectionObserver" in window
         ? new IntersectionObserver(
             ([entry]) => setInView(entry.isIntersecting),
-            { threshold: 0.1 },
+            { threshold: 0 },
           )
         : undefined;
     if (observer && element.current) observer.observe(element.current);
@@ -239,24 +265,27 @@ export function Carousel({ slides }: { slides: Slide[] }) {
       document.removeEventListener("visibilitychange", syncVisibility);
       motion.removeEventListener("change", syncMotion);
     };
-  }, []);
+  }, [count]);
 
   useEffect(() => {
-    if (clock.current.index !== current)
-      clock.current = { index: current, remaining: interval };
-    if (!bar.current) return;
+    if (clock.current.index !== current || clock.current.duration !== interval)
+      clock.current = {
+        index: current,
+        duration: interval,
+        remaining: interval,
+      };
     const remaining = clock.current.remaining;
     const from = (interval - remaining) / interval;
-    bar.current.style.transform = "scaleX(" + from + ")";
+    if (bar.current) bar.current.style.transform = "scaleX(" + from + ")";
     if (!playing) return;
     const begun = performance.now();
-    const paint = bar.current.animate?.(
+    const paint = bar.current?.animate?.(
       [{ transform: "scaleX(" + from + ")" }, { transform: "scaleX(1)" }],
       { duration: remaining, easing: "linear", fill: "forwards" },
     );
     const timer = setTimeout(() => {
       setPrevious(current);
-      setIndex((current + 1) % count);
+      setIndex(nextOffer(current, 1, count, config.loop));
     }, remaining);
     return () => {
       clearTimeout(timer);
@@ -267,13 +296,13 @@ export function Carousel({ slides }: { slides: Slide[] }) {
           remaining - (performance.now() - begun),
         );
     };
-  }, [playing, current, count]);
+  }, [playing, current, count, interval, config.loop, showProgress]);
 
   if (!count) return null;
   const slide = slides[current];
   const last = previous == null ? null : slides[previous];
   function move(target: number) {
-    const next = (target + count) % count;
+    const next = nextOffer(current, target - current, count, config.loop);
     if (next === current) return;
     setPrevious(current);
     setIndex(next);
@@ -288,14 +317,28 @@ export function Carousel({ slides }: { slides: Slide[] }) {
       data-motion="reveal"
       aria-label="Featured offers"
       aria-roledescription="carousel"
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      onFocusCapture={() => setFocused(true)}
+      data-transition={reduced ? "none" : config.transition}
+      style={
+        {
+          "--offer-transition": config.transitionMs + "ms",
+        } as React.CSSProperties
+      }
+      onPointerMove={(e) => {
+        if (e.pointerType === "mouse") setHover(true);
+      }}
+      onPointerLeave={() => setHover(false)}
+      onFocusCapture={(event) =>
+        setFocused(event.target.matches(":focus-visible"))
+      }
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
       }}
       onKeyDown={(e) => {
-        if (count < 2 || (e.key !== "ArrowRight" && e.key !== "ArrowLeft"))
+        if (
+          e.target instanceof HTMLSelectElement ||
+          count < 2 ||
+          (e.key !== "ArrowRight" && e.key !== "ArrowLeft")
+        )
           return;
         e.preventDefault();
         move(current + (e.key === "ArrowRight" ? 1 : -1));
@@ -322,7 +365,7 @@ export function Carousel({ slides }: { slides: Slide[] }) {
         {announcement}
       </span>
       <div className="offer-stage">
-        {last && !reduced && (
+        {last && !reduced && config.transition === "fade" && (
           <picture className="offer-previous" aria-hidden="true">
             {last.mobile && (
               <source media="(max-width:600px)" srcSet={last.mobile} />
@@ -348,12 +391,16 @@ export function Carousel({ slides }: { slides: Slide[] }) {
             />
           </picture>
           <div className="slide-copy">
-            <h3>{slide.title}</h3>
+            {standalone ? <h2>{slide.title}</h2> : <h3>{slide.title}</h3>}
             <p>{slide.text}</p>
-            <Link className="button" href={slide.href} data-magnetic>
-              {slide.button}
-              <ArrowRight size={16} />
-            </Link>
+            {preview ? (
+              <span className="button">{slide.button}</span>
+            ) : (
+              <Link className="button" href={slide.href} data-magnetic>
+                {slide.button}
+                <ArrowRight size={16} />
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -364,47 +411,79 @@ export function Carousel({ slides }: { slides: Slide[] }) {
               {String(current + 1).padStart(2, "0")} /{" "}
               {String(count).padStart(2, "0")}
             </span>
-            <div className="dots">
-              {slides.map((item, i) => (
-                <button
-                  type="button"
-                  key={i}
-                  onClick={() => move(i)}
-                  aria-label={item.title}
-                  aria-current={i === current ? "true" : undefined}
-                />
-              ))}
-            </div>
+            {config.indicators && (
+              <div className="dots">
+                {slides.map((item, i) => (
+                  <button
+                    type="button"
+                    key={i}
+                    onClick={() => move(i)}
+                    aria-label={item.title}
+                    aria-current={i === current ? "true" : undefined}
+                  />
+                ))}
+              </div>
+            )}
           </div>
           <div className="offer-controls">
-            <button
-              type="button"
-              className="icon"
-              aria-label="Previous offer"
-              onClick={() => move(current - 1)}
-            >
-              <ChevronLeft />
-            </button>
-            {!reduced && (
+            {navigationFallback && (
+              <select
+                aria-label="Choose offer"
+                value={current}
+                onChange={(event) => move(Number(event.target.value))}
+              >
+                {slides.map((offer, position) => (
+                  <option key={position} value={position}>
+                    {offer.title}
+                  </option>
+                ))}
+              </select>
+            )}
+            {config.arrows && (
               <button
                 type="button"
                 className="icon"
-                aria-label={paused ? "Play slideshow" : "Pause slideshow"}
-                onClick={() => setPaused((p) => !p)}
+                aria-label="Previous offer"
+                disabled={!config.loop && current === 0}
+                onClick={() => move(current - 1)}
               >
-                {paused ? <Play size={17} /> : <Pause size={17} />}
+                <ChevronLeft />
               </button>
             )}
             <button
               type="button"
               className="icon"
-              aria-label="Next offer"
-              onClick={() => move(current + 1)}
+              aria-label={
+                enabled && canAdvance ? "Pause slideshow" : "Play slideshow"
+              }
+              onClick={() => {
+                if (enabled && canAdvance) setIntent("pause");
+                else {
+                  if (!canAdvance)
+                    move(
+                      initialOffer(slides) === count - 1
+                        ? 0
+                        : initialOffer(slides),
+                    );
+                  setIntent("play");
+                }
+              }}
             >
-              <ChevronRight />
+              {enabled && canAdvance ? <Pause size={17} /> : <Play size={17} />}
             </button>
+            {config.arrows && (
+              <button
+                type="button"
+                className="icon"
+                aria-label="Next offer"
+                disabled={!canAdvance}
+                onClick={() => move(current + 1)}
+              >
+                <ChevronRight />
+              </button>
+            )}
           </div>
-          {!reduced && (
+          {showProgress && (
             <div className="offer-progress" aria-hidden="true">
               <span ref={bar} />
             </div>
@@ -418,10 +497,10 @@ export function PlatformCards() {
   return (
     <div className="platform-grid">
       <article className="platform-card ps5">
-        <img
-          src="/packages/platform-ps5.webp"
-          width={414}
-          height={231}
+        <Image
+          src="/packages/platform-ps5-hd.webp"
+          fill
+          sizes="(max-width: 700px) 92vw, (max-width: 1250px) 46vw, 600px"
           alt=""
           loading="lazy"
           decoding="async"
@@ -436,10 +515,10 @@ export function PlatformCards() {
         </div>
       </article>
       <article className="platform-card pc">
-        <img
-          src="/packages/platform-pc.webp"
-          width={414}
-          height={231}
+        <Image
+          src="/packages/platform-pc-hd.webp"
+          fill
+          sizes="(max-width: 700px) 92vw, (max-width: 1250px) 46vw, 600px"
           alt=""
           loading="lazy"
           decoding="async"

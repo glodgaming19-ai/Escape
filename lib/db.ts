@@ -1,3 +1,4 @@
+import { type Offer, type Slideshow } from "./slideshow";
 import { unstable_cache } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -49,7 +50,7 @@ const readCachedPublicContent = unstable_cache(
   },
 );
 export async function content() {
-  const defaults = { plans, settings, offers, events, faq };
+  const defaults = { plans, settings, offers: offers as Offer[], events, faq, slideshow: undefined as Slideshow | undefined };
   if (!configured()) return { ...defaults, online: false };
   const result = await (
     localMode() ? readPublicContent() : readCachedPublicContent()
@@ -62,7 +63,7 @@ export async function content() {
     ...value,
     settings: { ...settings, ...value.settings },
     offers:
-      value.offers &&
+      !value.slideshow && value.offers &&
       !value.offers.some(
         (offer: typeof longOffer) => offer.href === longOffer.href,
       )

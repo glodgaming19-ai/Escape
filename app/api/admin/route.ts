@@ -1,3 +1,4 @@
+import { readAvailability } from "../../../lib/availability-read";
 import { contactRequired } from "../../../lib/booking-promo";
 import { availabilityMessage } from "../../../lib/availability";
 import { phone } from "../../../lib/customer-details";
@@ -122,6 +123,18 @@ const image = z
   );
 const siteSchema = z.object({
   settings: toggles.optional(),
+  slideshow: z.object({
+    autoplay: z.boolean(),
+    seconds: z.number().min(3).max(30),
+    transitionMs: z.number().int().min(150).max(1500),
+    transition: z.enum(["fade", "slide", "none"]),
+    progress: z.boolean(),
+    arrows: z.boolean(),
+    indicators: z.boolean(),
+    loop: z.boolean(),
+    home: z.boolean(),
+    offers: z.boolean(),
+  }).optional(),
   offers: z
     .array(
       z.object({
@@ -134,9 +147,16 @@ const siteSchema = z.object({
         active: z.boolean(),
         start: iso.optional(),
         end: iso.optional(),
-      }),
+        seconds: z.number().min(3).max(30).optional(),
+        home: z.boolean().optional(),
+        offers: z.boolean().optional(),
+        featured: z.boolean().optional(),
+        archived: z.boolean().optional(),
+      }).refine((row) => !row.start || !row.end || Date.parse(row.start) < Date.parse(row.end), "End must be after start."),
+
     )
     .max(40)
+    .refine((rows) => rows.filter((row) => row.featured).length <= 1, "Choose one default slide.")
     .optional(),
   events: z
     .array(
@@ -199,6 +219,7 @@ const gatewayFields =
 let lastSuccessfulHealthCheck: string | null = null;
 let healthRequest: { at: number; result: Promise<unknown> } | undefined;
 export async function GET(req: NextRequest) {
+  const started = performance.now();
   const user = await admin();
   if (!user) return fail("Sign in required.", 401);
   const client = db();
@@ -291,6 +312,13 @@ export async function GET(req: NextRequest) {
     if (!input.success)
       return fail("Choose a valid package, time and duration.");
     const { plan, day, time, minutes, override } = input.data;
+    const fast = await readAvailability(client, {
+      p_kind: !day ? "next" : time ? "manual-time" : "manual",
+      p_plan: plan, p_first: day, p_minutes: minutes,
+      p_start: day && time ? day + "T" + time + ":00+05:30" : undefined,
+      p_override: override === "true",
+    }, started);
+    if (fast) return fast;
     const cleanup = await client.rpc("arena_expire_checkout");
     if (cleanup.error) return fail("Could not refresh live reservations.", 503);
     await client.rpc("arena_expire_extensions");
@@ -1774,6 +1802,20 @@ export async function POST(req: NextRequest) {
       target = "website contact";
       break;
     }
+    case "slideshow": {
+      const parsed = siteSchema.pick({ offers: true, slideshow: true }).required().safeParse(body.value);
+      if (!parsed.success) return fail("Invalid slideshow settings: " + parsed.error.issues[0].message);
+      const current = await client.from("website_settings").select("value").eq("id", 1).single();
+      if (current.error || !current.data) return fail("Could not read slideshow settings.", 503);
+      const updated = await client.from("website_settings")
+        .update({ value: { ...current.data.value, ...parsed.data } })
+        .eq("id", 1).filter("value", "eq", JSON.stringify(current.data.value))
+        .select("id").maybeSingle();
+      if (!updated.error && !updated.data) return fail("Website settings changed during this save. Reload and try again.", 409);
+      result = updated;
+      target = "promotional slideshow";
+      break;
+    }
     case "site": {
       const p = siteSchema.safeParse(body.value);
       if (!p.success)
@@ -1935,7 +1977,7 @@ export async function POST(req: NextRequest) {
   await client
     .from("audit_logs")
     .insert({ actor: user.id, action: body.action, target });
-  if (["site", "package", "business contact"].includes(body.action))
+  if (["site", "slideshow", "package", "business contact"].includes(body.action))
     revalidateTag("arena-public-catalog");
   return out({ ok: true });
 }

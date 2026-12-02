@@ -1,4 +1,5 @@
 "use client";
+import type { Offer, Slideshow } from "../lib/slideshow";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -48,6 +49,7 @@ import {
   time,
   settings,
   offers,
+  longOffer,
   events,
   faq,
   type Plan,
@@ -149,7 +151,8 @@ type Entry = {
 };
 type Site = {
   settings?: typeof settings;
-  offers?: typeof offers;
+  offers?: Offer[];
+  slideshow?: Slideshow;
   events?: typeof events;
   faq?: typeof faq;
   policies?: Record<string, string>;
@@ -3167,14 +3170,17 @@ export function Dashboard({
                   )}
                   {tab === "Offers and Banners" ? (
                     <OfferEditor
-                      initial={site.offers ?? offers}
+                      initial={site.offers && !site.slideshow && !site.offers.some((row) => row.href === longOffer.href)
+                        ? [longOffer, ...site.offers]
+                        : (site.offers ?? offers)}
+                      initialSettings={site.slideshow}
                       upload={upload}
                       busy={busy}
-                      save={(rows) =>
-                        void request({
-                          action: "site",
-                          value: { ...site, offers: rows },
-                        })
+                      save={async (rows, slideshow) =>
+                        Boolean(await request({
+                          action: "slideshow",
+                          value: { offers: rows, slideshow },
+                        }))
                       }
                     />
                   ) : (
