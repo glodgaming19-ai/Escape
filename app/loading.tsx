@@ -1,9 +1,18 @@
 export default function Loading() {
   return (
-    <div className="route-loading" role="status">
-      <img src="/escape-icon.png" alt="" width={31} height={31} />
-      <span>Loading Escape</span>
-      <i aria-hidden="true" />
+    <div className="route-loading" role="status" aria-live="polite">
+      <div className="route-loading-inner">
+        <div className="route-loading-emblem" aria-hidden="true">
+          <img src="/escape-icon.png" alt="" width={38} height={38} />
+        </div>
+        <div className="route-loading-copy">
+          <strong>ESCAPE GAMING ARENA</strong>
+          <span>Loading arena experience…</span>
+        </div>
+        <div className="route-loading-track" aria-hidden="true">
+          <i />
+        </div>
+      </div>
     </div>
   );
 }
