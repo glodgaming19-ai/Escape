@@ -359,386 +359,409 @@ export function ManualBooking({
             }
           }}
         >
-          <div className="custom-grid">
-            <label>
-              Package (required)
-              <select
-                name="plan"
-                required
-                value={packageId}
-                onChange={(e) => {
-                  setPackageId(e.target.value);
-                  setMinutes("");
-                  setSlots([]);
-                  setStart("");
-                }}
-              >
-                {active.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              {fieldError("plan")}
-            </label>
-            {!rental && (
+          <fieldset className="desk-section">
+            <legend>Customer details</legend>
+            <div className="custom-grid">
+              {" "}
               <label>
-                Custom duration (optional, minutes)
+                Name (required)
+                <input name="name" required maxLength={100} />
+                {fieldError("name")}
+              </label>
+              <label>
+                Mobile number{" "}
+                {withWhatsApp && !whatsapp
+                  ? "(required for WhatsApp)"
+                  : "(optional)"}
                 <input
-                  name="minutes"
-                  type="number"
-                  min={1}
-                  max={1440}
-                  placeholder={String(plan?.minutes ?? "")}
-                  value={minutes}
+                  name="phone"
+                  type="tel"
+                  value={mobile}
+                  placeholder="+91"
+                  onBlur={() => normalize(mobile, setMobile)}
+                  onChange={(e) => setMobile(e.target.value)}
+                  required={withWhatsApp && !whatsapp}
+                />
+                {fieldError("phone")}
+              </label>
+              <label>
+                Email {withEmail ? "(required for delivery)" : "(optional)"}
+                <input
+                  name="email"
+                  type="email"
+                  required={withEmail}
+                  maxLength={254}
+                  autoComplete="email"
+                />
+                {fieldError("email")}
+              </label>
+              <label>
+                Instagram (optional)
+                <input name="instagram" maxLength={100} />
+                {fieldError("instagram")}
+              </label>
+              <label>
+                Customer notes (optional)
+                <textarea name="notes" maxLength={1000} />
+                {fieldError("notes")}
+              </label>
+              <label>
+                Internal notes (optional)
+                <textarea name="internal" maxLength={1000} />
+                {fieldError("internal")}
+              </label>
+              {fieldError("contact")}
+            </div>
+          </fieldset>
+
+          <fieldset className="desk-section">
+            <legend>Package and schedule</legend>
+            <div className="custom-grid">
+              <label>
+                Package (required)
+                <select
+                  name="plan"
+                  required
+                  value={packageId}
                   onChange={(e) => {
-                    setMinutes(e.target.value);
+                    setPackageId(e.target.value);
+                    setMinutes("");
                     setSlots([]);
                     setStart("");
                   }}
-                />
-                {fieldError("minutes")}
-              </label>
-            )}
-            <label>
-              {rental
-                ? "Pickup Date (IST, required)"
-                : "Booking date (IST, required)"}
-              <input
-                type="date"
-                required
-                min={indianDate()}
-                value={day}
-                onChange={(e) => {
-                  setDay(e.target.value);
-                  setSlots([]);
-                  setStart("");
-                }}
-              />
-            </label>
-            <label>
-              {rental ? "Pickup Time (IST)" : "Start (IST)"}
-              {customTime === undefined ? (
-                <select
-                  name="start"
-                  required
-                  value={start}
-                  onChange={(e) => setStart(e.target.value)}
                 >
-                  <option value="">Choose an available time</option>
-                  {slots.map((s) => (
-                    <option key={s.starts_at} value={s.starts_at}>
-                      {timeLabel(s.starts_at)}
+                  {active.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
                     </option>
                   ))}
                 </select>
-              ) : (
+                {fieldError("plan")}
+              </label>
+              {!rental && (
+                <label>
+                  Custom duration (optional, minutes)
+                  <input
+                    name="minutes"
+                    type="number"
+                    min={1}
+                    max={1440}
+                    placeholder={String(plan?.minutes ?? "")}
+                    value={minutes}
+                    onChange={(e) => {
+                      setMinutes(e.target.value);
+                      setSlots([]);
+                      setStart("");
+                    }}
+                  />
+                  {fieldError("minutes")}
+                </label>
+              )}
+              <label>
+                {rental
+                  ? "Pickup Date (IST, required)"
+                  : "Booking date (IST, required)"}
                 <input
-                  type="time"
-                  name="start"
-                  value={customTime}
+                  type="date"
                   required
-                  onChange={(event) => {
-                    setCustomTime(event.target.value);
+                  min={indianDate()}
+                  value={day}
+                  onChange={(e) => {
+                    setDay(e.target.value);
                     setSlots([]);
                     setStart("");
-                    setLoading(false);
                   }}
                 />
+              </label>
+              <label>
+                {rental ? "Pickup Time (IST)" : "Start (IST)"}
+                {customTime === undefined ? (
+                  <select
+                    name="start"
+                    required
+                    value={start}
+                    onChange={(e) => setStart(e.target.value)}
+                  >
+                    <option value="">Choose an available time</option>
+                    {slots.map((s) => (
+                      <option key={s.starts_at} value={s.starts_at}>
+                        {timeLabel(s.starts_at)}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="time"
+                    name="start"
+                    value={customTime}
+                    required
+                    onChange={(event) => {
+                      setCustomTime(event.target.value);
+                      setSlots([]);
+                      setStart("");
+                      setLoading(false);
+                    }}
+                  />
+                )}
+                {fieldError("start")}
+              </label>
+            </div>
+            {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
+            <div className="actions">
+              <p role="status">
+                {loading
+                  ? "Checking live availability…"
+                  : availabilityError ||
+                    (availability?.reason
+                      ? availabilityMessage(availability.reason, availability)
+                      : slots.length
+                        ? "Live availability checked"
+                        : customTime === ""
+                          ? "Enter a start time to check availability"
+                          : "")}
+              </p>
+              {nextDate && (
+                <>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => {
+                      setDay(nextDate.day);
+                      setCustomTime(undefined);
+                      setOverride(false);
+                      setSlots([]);
+                      setStart("");
+                      setRefreshCount((n) => n + 1);
+                    }}
+                  >
+                    Select Next Available Date
+                  </button>
+                  <span>Next available {nextSlotLabel(nextDate)}</span>
+                </>
               )}
-              {fieldError("start")}
-            </label>
-          </div>
-          {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
-          <div className="actions">
-            <p role="status">
-              {loading
-                ? "Checking live availability…"
-                : availabilityError ||
-                  (availability?.reason
-                    ? availabilityMessage(availability.reason, availability)
-                    : slots.length
-                      ? "Live availability checked"
-                      : customTime === ""
-                        ? "Enter a start time to check availability"
-                        : "")}
-            </p>
-            {nextDate && (
-              <>
+              {!override && (
                 <button
                   type="button"
                   className="button secondary"
                   onClick={() => {
-                    setDay(nextDate.day);
-                    setCustomTime(undefined);
-                    setOverride(false);
+                    setCustomTime(customTime === undefined ? "" : undefined);
                     setSlots([]);
                     setStart("");
-                    setRefreshCount((n) => n + 1);
+                    setLoading(false);
                   }}
                 >
-                  Select Next Available Date
+                  {customTime === undefined
+                    ? rental
+                      ? "Enter a custom pickup time"
+                      : "Enter a specific time"
+                    : "Choose from available times"}
                 </button>
-                <span>Next available {nextSlotLabel(nextDate)}</span>
-              </>
-            )}
-            {!override && (
+              )}
               <button
                 type="button"
                 className="button secondary"
-                onClick={() => {
-                  setCustomTime(customTime === undefined ? "" : undefined);
+                onClick={() => setRefreshCount((n) => n + 1)}
+              >
+                Refresh Times
+              </button>
+            </div>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={override}
+                onChange={(e) => {
+                  setOverride(e.target.checked);
+                  setCustomTime(e.target.checked ? "" : undefined);
                   setSlots([]);
                   setStart("");
+                  setAvailability(undefined);
                   setLoading(false);
                 }}
-              >
-                {customTime === undefined
-                  ? rental
-                    ? "Enter a custom pickup time"
-                    : "Enter a specific time"
-                  : "Choose from available times"}
-              </button>
-            )}
-            <button
-              type="button"
-              className="button secondary"
-              onClick={() => setRefreshCount((n) => n + 1)}
-            >
-              Refresh Times
-            </button>
-          </div>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={override}
-              onChange={(e) => {
-                setOverride(e.target.checked);
-                setCustomTime(e.target.checked ? "" : undefined);
-                setSlots([]);
-                setStart("");
-                setAvailability(undefined);
-                setLoading(false);
-              }}
-            />
-            Administrator scheduling override
-          </label>
-          {override && (
-            <label>
-              Override reason (required)
-              <textarea
-                name="overrideReason"
-                minLength={5}
-                maxLength={240}
-                required
               />
-              {fieldError("overrideReason")}
+              Administrator scheduling override
             </label>
-          )}
-          {slot &&
-            (rental && plan ? (
-              <dl className="summary">
-                <RentalTimeFields
-                  start={slot.starts_at}
-                  end={slot.ends_at}
-                  minutes={plan.minutes}
-                />
-              </dl>
-            ) : (
-              <p>Session ends {ist(slot.ends_at)} IST</p>
-            ))}
-          <div className="custom-grid">
-            <label>
-              Name (required)
-              <input name="name" required maxLength={100} />
-              {fieldError("name")}
-            </label>
-            <label>
-              Delivery
-              <select
-                name="delivery"
-                value={delivery}
-                onChange={(e) => setDelivery(e.target.value)}
-              >
-                <option value="in_person">In person</option>
-                <option value="email">Email</option>
-                <option value="whatsapp">WhatsApp</option>
-                <option value="both">Both</option>
-              </select>
-              {fieldError("delivery")}
-            </label>
-            <label>
-              Mobile number{" "}
-              {withWhatsApp && !whatsapp
-                ? "(required for WhatsApp)"
-                : "(optional)"}
-              <input
-                name="phone"
-                type="tel"
-                value={mobile}
-                placeholder="+91"
-                onBlur={() => normalize(mobile, setMobile)}
-                onChange={(e) => setMobile(e.target.value)}
-                required={withWhatsApp && !whatsapp}
-              />
-              {fieldError("phone")}
-            </label>
-            <label>
-              Email {withEmail ? "(required for delivery)" : "(optional)"}
-              <input
-                name="email"
-                type="email"
-                required={withEmail}
-                maxLength={254}
-                autoComplete="email"
-              />
-              {fieldError("email")}
-            </label>
-            {withWhatsApp && (
+            {override && (
               <label>
-                WhatsApp number (if different)
-                <input
-                  name="whatsapp"
-                  type="tel"
-                  value={whatsapp}
-                  onBlur={() => normalize(whatsapp, setWhatsapp)}
-                  onChange={(e) => setWhatsapp(e.target.value)}
-                />
-                {fieldError("whatsapp")}
-              </label>
-            )}
-            {fieldError("contact")}
-            {delivery !== "in_person" && (
-              <label className="check">
-                <input type="checkbox" name="deliveryConsent" />
-                The customer agreed to receive their ticket via the selected
-                channel.
-              </label>
-            )}
-            <label>
-              Instagram (optional)
-              <input name="instagram" maxLength={100} />
-              {fieldError("instagram")}
-            </label>
-            <label>
-              Payment
-              <select
-                name="method"
-                value={method}
-                onChange={(e) => {
-                  setMethod(e.target.value);
-                  setReceived(undefined);
-                }}
-              >
-                <option value="later">Pay later</option>
-                <option value="cash">Cash received</option>
-                <option value="upi">UPI received</option>
-                <option value="other">Other payment received</option>
-                <option value="complimentary">Complimentary</option>
-                <option value="famgateway">Open FamGateway checkout</option>
-              </select>
-              {fieldError("method")}
-            </label>
-            <label>
-              Discount (optional, ₹)
-              <input
-                name="discount"
-                type="number"
-                min="0"
-                step=".01"
-                value={discount}
-                onChange={(e) => {
-                  setDiscount(e.target.value);
-                  setReceived(undefined);
-                }}
-              />
-              {fieldError("discount")}
-            </label>
-            <label>
-              Additional charges (optional, ₹)
-              <input
-                name="extra"
-                type="number"
-                min="0"
-                step=".01"
-                value={extra}
-                onChange={(e) => {
-                  setExtra(e.target.value);
-                  setReceived(undefined);
-                }}
-              />
-              {fieldError("extra")}
-            </label>
-            {fullPayment && (
-              <label>
-                Amount received (₹, required)
-                <input
-                  name="received"
-                  type="number"
+                Override reason (required)
+                <textarea
+                  name="overrideReason"
+                  minLength={5}
+                  maxLength={240}
                   required
+                />
+                {fieldError("overrideReason")}
+              </label>
+            )}
+            {slot &&
+              (rental && plan ? (
+                <dl className="summary">
+                  <RentalTimeFields
+                    start={slot.starts_at}
+                    end={slot.ends_at}
+                    minutes={plan.minutes}
+                  />
+                </dl>
+              ) : (
+                <p>Session ends {ist(slot.ends_at)} IST</p>
+              ))}
+          </fieldset>
+          <fieldset className="desk-section">
+            <legend>Payment</legend>
+            <div className="custom-grid">
+              {" "}
+              <label>
+                Payment
+                <select
+                  name="method"
+                  value={method}
+                  onChange={(e) => {
+                    setMethod(e.target.value);
+                    setReceived(undefined);
+                  }}
+                >
+                  <option value="later">Pay later</option>
+                  <option value="cash">Cash received</option>
+                  <option value="upi">UPI received</option>
+                  <option value="other">Other payment received</option>
+                  <option value="complimentary">Complimentary</option>
+                  <option value="famgateway">Open FamGateway checkout</option>
+                </select>
+                {fieldError("method")}
+              </label>
+              <label>
+                Discount (optional, ₹)
+                <input
+                  name="discount"
+                  type="number"
                   min="0"
                   step=".01"
-                  value={received ?? (total / 100).toFixed(2)}
-                  onChange={(e) => setReceived(e.target.value)}
+                  value={discount}
+                  onChange={(e) => {
+                    setDiscount(e.target.value);
+                    setReceived(undefined);
+                  }}
                 />
-                {fieldError("received")}
+                {fieldError("discount")}
               </label>
-            )}
-            {method === "upi" && (
               <label>
-                UPI reference (optional)
+                Additional charges (optional, ₹)
                 <input
-                  name="utr"
-                  inputMode="numeric"
-                  pattern="[0-9]{12}"
-                  maxLength={12}
+                  name="extra"
+                  type="number"
+                  min="0"
+                  step=".01"
+                  value={extra}
+                  onChange={(e) => {
+                    setExtra(e.target.value);
+                    setReceived(undefined);
+                  }}
                 />
-                {fieldError("utr")}
+                {fieldError("extra")}
               </label>
-            )}
-            {(fullPayment || method === "complimentary") && (
+              {fullPayment && (
+                <label>
+                  Amount received (₹, required)
+                  <input
+                    name="received"
+                    type="number"
+                    required
+                    min="0"
+                    step=".01"
+                    value={received ?? (total / 100).toFixed(2)}
+                    onChange={(e) => setReceived(e.target.value)}
+                  />
+                  {fieldError("received")}
+                </label>
+              )}
+              {method === "upi" && (
+                <label>
+                  UPI reference (optional)
+                  <input
+                    name="utr"
+                    inputMode="numeric"
+                    pattern="[0-9]{12}"
+                    maxLength={12}
+                  />
+                  {fieldError("utr")}
+                </label>
+              )}
+              {(fullPayment || method === "complimentary") && (
+                <label>
+                  {method === "complimentary"
+                    ? "Complimentary reason (required)"
+                    : "Payment note (optional)"}
+                  <textarea
+                    name="paymentNote"
+                    required={method === "complimentary"}
+                    minLength={method === "complimentary" ? 5 : undefined}
+                    maxLength={500}
+                  />
+                  {fieldError("paymentNote")}
+                </label>
+              )}
+            </div>
+          </fieldset>
+          <fieldset className="desk-section">
+            <legend>Delivery preference</legend>
+            <div className="custom-grid">
+              {" "}
               <label>
-                {method === "complimentary"
-                  ? "Complimentary reason (required)"
-                  : "Payment note (optional)"}
-                <textarea
-                  name="paymentNote"
-                  required={method === "complimentary"}
-                  minLength={method === "complimentary" ? 5 : undefined}
-                  maxLength={500}
-                />
-                {fieldError("paymentNote")}
+                Delivery
+                <select
+                  name="delivery"
+                  value={delivery}
+                  onChange={(e) => setDelivery(e.target.value)}
+                >
+                  <option value="in_person">In person</option>
+                  <option value="email">Email</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="both">Both</option>
+                </select>
+                {fieldError("delivery")}
               </label>
-            )}
-            <label>
-              Customer notes (optional)
-              <textarea name="notes" maxLength={1000} />
-              {fieldError("notes")}
-            </label>
-            <label>
-              Internal notes (optional)
-              <textarea name="internal" maxLength={1000} />
-              {fieldError("internal")}
-            </label>
-          </div>
-          <p>
-            Booking total{" "}
-            <strong>{money(method === "complimentary" ? 0 : total)}</strong>
-          </p>
-          <label className="check">
-            <input name="eligible" type="checkbox" required />
-            Eligibility and terms confirmed with customer
-            {fieldError("eligible")}
-          </label>
-          {error && (
-            <p role="alert" className="error">
-              {!error.field && error.error}{" "}
-              {error.operationId && "Operation ID " + error.operationId}
+              {withWhatsApp && (
+                <label>
+                  WhatsApp number (if different)
+                  <input
+                    name="whatsapp"
+                    type="tel"
+                    value={whatsapp}
+                    onBlur={() => normalize(whatsapp, setWhatsapp)}
+                    onChange={(e) => setWhatsapp(e.target.value)}
+                  />
+                  {fieldError("whatsapp")}
+                </label>
+              )}
+              {delivery !== "in_person" && (
+                <label className="check">
+                  <input type="checkbox" name="deliveryConsent" />
+                  The customer agreed to receive their ticket via the selected
+                  channel.
+                </label>
+              )}
+            </div>
+          </fieldset>
+          <fieldset className="desk-section desk-summary">
+            <legend>Booking summary</legend>{" "}
+            <p>
+              Booking total{" "}
+              <strong>{money(method === "complimentary" ? 0 : total)}</strong>
             </p>
-          )}
-          <button className="button" disabled={!slot || saving || total < 0}>
-            {saving ? "Creating booking…" : "Create Booking"}
-          </button>
+            <label className="check">
+              <input name="eligible" type="checkbox" required />
+              Eligibility and terms confirmed with customer
+              {fieldError("eligible")}
+            </label>
+            {error && (
+              <p role="alert" className="error">
+                {!error.field && error.error}{" "}
+                {error.operationId && "Operation ID " + error.operationId}
+              </p>
+            )}
+            <button className="button" disabled={!slot || saving || total < 0}>
+              {saving ? "Creating booking…" : "Create Booking"}
+            </button>
+          </fieldset>
         </form>
       )}
     </details>

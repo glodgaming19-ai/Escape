@@ -30,7 +30,12 @@ export const links = [
 ];
 export function Brand() {
   return (
-    <Link className="brand" href="/" aria-label="Escape Gaming Arena home">
+    <Link
+      className="brand"
+      data-motion="logo"
+      href="/"
+      aria-label="Escape Gaming Arena home"
+    >
       <img
         className="brand-art"
         src="/escape-logo.webp"
@@ -83,7 +88,9 @@ export function Header() {
 }
 export function MobileBookLink() {
   const path = usePathname();
-  return ["/book", "/track", "/pay-extension", "/pricing"].includes(path) ? null : (
+  return ["/book", "/track", "/pay-extension", "/pricing"].includes(
+    path,
+  ) ? null : (
     <Link className="button mobile-sticky" href="/book">
       <CalendarDays size={16} /> Book Now
     </Link>
@@ -191,101 +198,220 @@ export function Countdown({ start, end }: { start: string; end: string }) {
 }
 type Slide = (typeof offers)[number] & { mobile?: string };
 export function Carousel({ slides }: { slides: Slide[] }) {
-  const [index, set] = useState(0);
-  const [paused, pause] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [previous, setPrevious] = useState<number>();
+  const [paused, setPaused] = useState(false);
   const [hover, setHover] = useState(false);
-  const start = useRef<number | null>(null);
+  const [focused, setFocused] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [inView, setInView] = useState(false);
+  const [reduced, setReduced] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const element = useRef<HTMLElement>(null);
+  const bar = useRef<HTMLSpanElement>(null);
+  const touch = useRef<{ x: number; y: number } | undefined>(undefined);
+  const interval = 6200;
+  const clock = useRef({ index: -1, remaining: interval });
   const count = slides.length;
+  const current = count ? index % count : 0;
+  const playing =
+    count > 1 && !paused && !hover && !focused && visible && inView && !reduced;
+
   useEffect(() => {
-    if (
-      paused ||
-      hover ||
-      count < 2 ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
-    const id = setInterval(() => set((i) => (i + 1) % count), 6000);
-    return () => clearInterval(id);
-  }, [paused, hover, count]);
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const syncVisibility = () => setVisible(!document.hidden);
+    const syncMotion = () => setReduced(motion.matches);
+    syncVisibility();
+    syncMotion();
+    document.addEventListener("visibilitychange", syncVisibility);
+    motion.addEventListener("change", syncMotion);
+    const observer =
+      "IntersectionObserver" in window
+        ? new IntersectionObserver(
+            ([entry]) => setInView(entry.isIntersecting),
+            { threshold: 0.1 },
+          )
+        : undefined;
+    if (observer && element.current) observer.observe(element.current);
+    else setInView(true);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", syncVisibility);
+      motion.removeEventListener("change", syncMotion);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (clock.current.index !== current)
+      clock.current = { index: current, remaining: interval };
+    if (!bar.current) return;
+    const remaining = clock.current.remaining;
+    const from = (interval - remaining) / interval;
+    bar.current.style.transform = "scaleX(" + from + ")";
+    if (!playing) return;
+    const begun = performance.now();
+    const paint = bar.current.animate?.(
+      [{ transform: "scaleX(" + from + ")" }, { transform: "scaleX(1)" }],
+      { duration: remaining, easing: "linear", fill: "forwards" },
+    );
+    const timer = setTimeout(() => {
+      setPrevious(current);
+      setIndex((current + 1) % count);
+    }, remaining);
+    return () => {
+      clearTimeout(timer);
+      paint?.cancel();
+      if (clock.current.index === current)
+        clock.current.remaining = Math.max(
+          0,
+          remaining - (performance.now() - begun),
+        );
+    };
+  }, [playing, current, count]);
+
   if (!count) return null;
-  const slide = slides[index % count];
-  function move(i: number) {
-    pause(true);
-    set((i + count) % count);
+  const slide = slides[current];
+  const last = previous == null ? null : slides[previous];
+  function move(target: number) {
+    const next = (target + count) % count;
+    if (next === current) return;
+    setPrevious(current);
+    setIndex(next);
+    setAnnouncement(
+      "Offer " + (next + 1) + " of " + count + ": " + slides[next].title,
+    );
   }
   return (
-    <div
-      className="carousel"
+    <section
+      ref={element}
+      className="carousel featured-carousel"
+      data-motion="reveal"
+      aria-label="Featured offers"
+      aria-roledescription="carousel"
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
+      }}
+      onKeyDown={(e) => {
+        if (count < 2 || (e.key !== "ArrowRight" && e.key !== "ArrowLeft"))
+          return;
+        e.preventDefault();
+        move(current + (e.key === "ArrowRight" ? 1 : -1));
+      }}
       onTouchStart={(e) => {
-        start.current = e.touches[0].clientX;
+        const p = e.touches[0];
+        if (p) touch.current = { x: p.clientX, y: p.clientY };
+      }}
+      onTouchCancel={() => {
+        touch.current = undefined;
       }}
       onTouchEnd={(e) => {
-        if (start.current !== null) {
-          const delta = e.changedTouches[0].clientX - start.current;
-          if (Math.abs(delta) > 40) move(index + (delta < 0 ? 1 : -1));
-          start.current = null;
-        }
-      }}
-      onFocusCapture={() => setHover(true)}
-      onBlurCapture={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setHover(false);
+        const origin = touch.current,
+          p = e.changedTouches[0];
+        touch.current = undefined;
+        if (count < 2 || !origin || !p) return;
+        const dx = p.clientX - origin.x,
+          dy = p.clientY - origin.y;
+        if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4)
+          move(current + (dx < 0 ? 1 : -1));
       }}
     >
-      <div className="slide" key={slide.title}>
-        <picture>
-          {slide.mobile && (
-            <source media="(max-width:600px)" srcSet={slide.mobile} />
-          )}
-          <img src={slide.image} alt="" loading="lazy" />
-        </picture>
-        <div className="slide-copy">
-          <span className="eyebrow">FESTIVAL OFFER</span>
-          <h3>{slide.title}</h3>
-          <p>{slide.text}</p>
-          <Link className="button" href={slide.href}>
-            {slide.button}
-            <ArrowRight size={16} />
-          </Link>
-        </div>
-      </div>
-      <div className="slide-controls">
-        <div className="dots">
-          {slides.map((item, i) => (
-            <button
-              key={i}
-              onClick={() => move(i)}
-              aria-label={item.title}
-              aria-current={i === index ? "true" : undefined}
+      <span className="visually-hidden" role="status">
+        {announcement}
+      </span>
+      <div className="offer-stage">
+        {last && !reduced && (
+          <picture className="offer-previous" aria-hidden="true">
+            {last.mobile && (
+              <source media="(max-width:600px)" srcSet={last.mobile} />
+            )}
+            <img src={last.image} alt="" />
+          </picture>
+        )}
+        <div
+          className="slide"
+          key={current}
+          aria-roledescription="slide"
+          aria-label={count > 1 ? current + 1 + " of " + count : undefined}
+        >
+          <picture>
+            {slide.mobile && (
+              <source media="(max-width:600px)" srcSet={slide.mobile} />
+            )}
+            <img
+              src={slide.image}
+              alt=""
+              loading="lazy"
+              onLoad={(e) => (e.currentTarget.dataset.loaded = "true")}
             />
-          ))}
-        </div>
-        <div>
-          <button
-            className="icon"
-            aria-label="Previous offer"
-            onClick={() => move(index - 1)}
-          >
-            <ChevronLeft />
-          </button>
-          <button
-            className="icon"
-            aria-label={paused ? "Play slideshow" : "Pause slideshow"}
-            onClick={() => pause(!paused)}
-          >
-            {paused ? <Play size={17} /> : <Pause size={17} />}
-          </button>
-          <button
-            className="icon"
-            aria-label="Next offer"
-            onClick={() => move(index + 1)}
-          >
-            <ChevronRight />
-          </button>
+          </picture>
+          <div className="slide-copy">
+            <h3>{slide.title}</h3>
+            <p>{slide.text}</p>
+            <Link className="button" href={slide.href} data-magnetic>
+              {slide.button}
+              <ArrowRight size={16} />
+            </Link>
+          </div>
         </div>
       </div>
-    </div>
+      {count > 1 && (
+        <div className="slide-controls">
+          <div className="offer-pagination">
+            <span aria-hidden="true">
+              {String(current + 1).padStart(2, "0")} /{" "}
+              {String(count).padStart(2, "0")}
+            </span>
+            <div className="dots">
+              {slides.map((item, i) => (
+                <button
+                  type="button"
+                  key={i}
+                  onClick={() => move(i)}
+                  aria-label={item.title}
+                  aria-current={i === current ? "true" : undefined}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="offer-controls">
+            <button
+              type="button"
+              className="icon"
+              aria-label="Previous offer"
+              onClick={() => move(current - 1)}
+            >
+              <ChevronLeft />
+            </button>
+            {!reduced && (
+              <button
+                type="button"
+                className="icon"
+                aria-label={paused ? "Play slideshow" : "Pause slideshow"}
+                onClick={() => setPaused((p) => !p)}
+              >
+                {paused ? <Play size={17} /> : <Pause size={17} />}
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon"
+              aria-label="Next offer"
+              onClick={() => move(current + 1)}
+            >
+              <ChevronRight />
+            </button>
+          </div>
+          {!reduced && (
+            <div className="offer-progress" aria-hidden="true">
+              <span ref={bar} />
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 export function PlatformCards() {

@@ -34,7 +34,7 @@ export function Shell({
 }) {
   return (
     <>
-      <div className="announcement">
+      <div className="announcement" data-motion="announcement">
         <Snowflake size={14} />
         {data.settings.announcement}
         <Snowflake size={14} />
@@ -113,7 +113,7 @@ export function OfferSection({
       (!s.end || Date.parse(s.end) > now),
   );
   return (
-    <section className="section wrap" id="offers">
+    <section className="section wrap featured-offers" id="offers">
       <div className="section-row">
         <Heading label="FESTIVAL SPECIALS" title="Featured offers" />
         {!all && (
@@ -316,6 +316,7 @@ export function PriceSection({ data }: { data: Arena }) {
                         {available && (
                           <Link
                             className="button"
+                            data-magnetic
                             href={"/book?plan=" + p.id}
                             aria-label={"Book " + p.name}
                           >
@@ -408,14 +409,14 @@ export function EventSection({ data }: { data: Arena }) {
 export function Home({ data }: { data: Arena }) {
   const defaultHero = data.settings.heroImage === "/hero.webp";
   const mobileHero = getImageProps({
-    src: "/arena-cinematic-mobile.webp",
+    src: "/hero-mobile.webp",
     width: 760,
     height: 851,
     alt: "",
     sizes: "100vw",
   }).props;
   const desktopHero = getImageProps({
-    src: "/arena-cinematic.webp",
+    src: "/hero.webp",
     width: 1600,
     height: 900,
     alt: "",
@@ -438,7 +439,7 @@ export function Home({ data }: { data: Arena }) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: schema }}
       />
-      <section className="hero premium-hero">
+      <section className="hero premium-hero escape-hero" data-motion="hero">
         <picture className="hero-art" aria-hidden="true">
           {defaultHero && (
             <source
@@ -461,6 +462,7 @@ export function Home({ data }: { data: Arena }) {
           )}
         </picture>
         <div className="hero-light" aria-hidden="true" />
+        <div className="hero-beam" aria-hidden="true" />
         <div className="wrap hero-inner">
           <div className="hero-copy">
             <div className="festival">
@@ -491,7 +493,7 @@ export function Home({ data }: { data: Arena }) {
               <span> / 15 min</span>
             </div>
             <div className="actions">
-              <Link className="button" href="/book">
+              <Link className="button" data-magnetic href="/book">
                 Book Your Slot <ArrowRight size={18} />
               </Link>
               <Link className="button secondary" href="/pricing">
@@ -554,21 +556,46 @@ export function Home({ data }: { data: Arena }) {
           })}
         </div>
       </section>
-      <section className="section wrap">
+      <section className="section wrap how-section" id="how-it-works">
         <Heading label="BOOK IN MINUTES" title="How it works" />
-        <div className="feature-grid">
+        <ol className="how-timeline">
           {[
-            "Pick your platform",
-            "Choose a package",
-            "Select a date and time",
-            "Submit for confirmation",
-          ].map((s, i) => (
-            <div className="panel" key={s}>
-              <span className="eyebrow">STEP {i + 1}</span>
-              <strong>{s}</strong>
-            </div>
+            {
+              Icon: Gamepad2,
+              title: "Pick your platform",
+              detail: "Play on PS5 or PC, or take home the PS5.",
+            },
+            {
+              Icon: Ticket,
+              title: "Choose a package",
+              detail: "Find the right session or rental for you.",
+            },
+            {
+              Icon: CalendarDays,
+              title: "Select a date and time",
+              detail: "Check live availability before you book.",
+            },
+            {
+              Icon: ShieldCheck,
+              title: "Get your gaming pass",
+              detail: "Open your pass once payment is confirmed.",
+            },
+          ].map(({ Icon, title, detail }, i) => (
+            <li
+              key={title}
+              data-motion="reveal"
+              style={{ "--motion-order": i } as React.CSSProperties}
+            >
+              <div className="how-icon">
+                <Icon size={21} aria-hidden="true" />
+              </div>
+              <div>
+                <h3>{title}</h3>
+                <p>{detail}</p>
+              </div>
+            </li>
           ))}
-        </div>
+        </ol>
       </section>
       <EventSection data={data} />
       <Faq data={data} />

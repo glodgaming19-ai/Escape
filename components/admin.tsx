@@ -1112,7 +1112,18 @@ export function Dashboard({
           </button>
         </div>
         <div className="admin-content">
-          <h1>{navName[tab] || tab}</h1>
+          <header
+            className="ops-workspace-title"
+            data-motion="workspace"
+            key={tab}
+          >
+            <span>
+              {navigationGroups.find(([, items]) =>
+                items.some((item) => item === tab),
+              )?.[0] ?? "Arena operations"}
+            </span>
+            <h1>{navName[tab] || tab}</h1>
+          </header>
           {shareLink && (
             <div className="panel">
               <label>

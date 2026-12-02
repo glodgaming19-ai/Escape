@@ -37,7 +37,7 @@ const formatDay = (value: string) =>
   }).format(new Date(value + "T00:00:00Z"));
 const number = (value: number) => new Intl.NumberFormat("en-IN").format(value);
 
-function Counter({
+export function Counter({
   value,
   currency = false,
 }: {

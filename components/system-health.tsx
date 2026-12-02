@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Activity, Database, HardDrive, Radar, RefreshCw } from "lucide-react";
+import { Counter } from "./admin-overview";
 import { StatusPill } from "./status-pill";
 import { ist } from "../lib/content";
 
@@ -86,12 +87,20 @@ const stamp = (v?: string | null) =>
 function MetricsGrid({ items }: { items: [string, string | number][] }) {
   return (
     <dl className="health-metrics">
-      {items.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
+      {items.map(([label, value]) => {
+        const count =
+          typeof value === "number"
+            ? value
+            : /^\d[\d,]*$/.test(value)
+              ? Number(value.replaceAll(",", ""))
+              : null;
+        return (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{count === null ? value : <Counter value={count} />}</dd>
+          </div>
+        );
+      })}
     </dl>
   );
 }
@@ -159,7 +168,7 @@ export function SystemHealth() {
   const ops = monitor?.operations ?? [];
   return (
     <section className="health-dashboard">
-      <header className="health-header panel">
+      <header className="health-header panel" data-motion="workspace">
         <div className="health-radar">
           <Radar size={37} />
         </div>
@@ -211,7 +220,7 @@ export function SystemHealth() {
       )}
       {report && view === "Overview" && (
         <>
-          <div className="health-overview">
+          <div className="health-overview" data-motion="workspace">
             <article className="panel">
               <Activity size={21} />
               <small>Application</small>

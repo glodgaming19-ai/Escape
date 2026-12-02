@@ -159,6 +159,11 @@ export function CheckoutCard({
       document.removeEventListener("visibilitychange", visible);
     };
   }, [details.mode, details.serverTime, expires, verify, bookingSync]);
+  const presentationStart = useRef(details.serverTime ?? Date.now());
+  const windowSeconds = Math.max(
+    1,
+    Math.ceil((Date.parse(expires) - presentationStart.current) / 1000),
+  );
   const remaining = Math.max(0, Math.ceil((Date.parse(expires) - now) / 1000));
   const payable = details.payable ?? total;
   const expired = state === "expired" || (now > 0 && remaining === 0);
@@ -229,10 +234,20 @@ export function CheckoutCard({
       ) : (
         <>
           {now > 0 && (
-            <p className="checkout-timer">
-              Slot held for {Math.floor(remaining / 60)}:
-              {String(remaining % 60).padStart(2, "0")}
-            </p>
+            <div className="checkout-timer">
+              <p>
+                Slot held for{" "}
+                <strong>
+                  {Math.floor(remaining / 60)}:
+                  {String(remaining % 60).padStart(2, "0")}
+                </strong>
+              </p>
+              <progress
+                aria-label="Payment window remaining"
+                max={windowSeconds}
+                value={Math.min(remaining, windowSeconds)}
+              />
+            </div>
           )}
           {details.mode === "test" ? (
             <p>

@@ -89,6 +89,19 @@ export function LiveSessions({
               {b.reference} · Started {ist(b.session_start!)} IST
             </p>
             <div className="live-clock">
+              <span
+                className="live-orbit"
+                aria-hidden="true"
+                style={
+                  {
+                    "--remaining":
+                      Math.min(
+                        100,
+                        (left / Math.max(1, b.minutes * 60)) * 100,
+                      ) + "%",
+                  } as React.CSSProperties
+                }
+              />
               <Clock3 size={24} />
               <strong>{clock}</strong>
             </div>

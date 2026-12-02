@@ -881,85 +881,72 @@ export function Booking({
           </button>
         </div>
       )}
-      {step === 0 && (
-        <>
-          <h2>Select your platform</h2>
-          <div className="selection">
-            {[
-              ["ps5", "PS5 · GTA VI"],
-              ["pc", "PC · Minecraft"],
-            ].map(([id, title]) => (
-              <button
-                className="panel"
-                key={id}
-                disabled={
-                  !config[id as "pc" | "ps5"] ||
-                  !plans.some((p) => p.platform === id && p.active)
-                }
-                onClick={() => {
-                  setPlatform(id);
-                  setPlan("");
-                  setSlot(undefined);
-                  go(1);
-                }}
-              >
-                {id === "ps5" ? <Gamepad2 /> : <Monitor />}
-                {title}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {step === 1 && (
-        <>
-          <h2>Choose a package</h2>
-          <div className="selection">
-            {plans
-              .filter((p) => p.platform === platform && p.active)
-              .map((p) => (
+      <div className="booking-stage" key={step}>
+        {step === 0 && (
+          <>
+            <h2>Select your platform</h2>
+            <div className="selection">
+              {[
+                ["ps5", "PS5 · GTA VI"],
+                ["pc", "PC · Minecraft"],
+              ].map(([id, title]) => (
                 <button
                   className="panel"
-                  key={p.id}
-                  aria-pressed={p.id === plan}
+                  key={id}
+                  disabled={
+                    !config[id as "pc" | "ps5"] ||
+                    !plans.some((p) => p.platform === id && p.active)
+                  }
                   onClick={() => {
-                    setPlan(p.id);
-                    setCoupon(null);
-                    setCode("");
-                    setPromoError("");
-                    setDate(initialDate || "");
+                    setPlatform(id);
+                    setPlan("");
                     setSlot(undefined);
-                    go(2);
+                    go(1);
                   }}
                 >
-                  {p.name}
-                  <small>{duration(p.minutes)}</small>
-                  <strong>{money(planTotal(p))}</strong>
+                  {id === "ps5" ? <Gamepad2 /> : <Monitor />}
+                  {title}
                 </button>
               ))}
-          </div>
-        </>
-      )}
-      {step === 2 && (
-        <>
-          <h2>{rental ? "Choose a pickup date" : "Choose a date"}</h2>
-          {!calendarReady && calendarFirst && !error && (
-            <p role="status">Checking available dates…</p>
-          )}
-          {!calendarFirst && (
-            <p>
-              {availabilityMessage("outside_period", {
-                day: date,
-                mode: rental ? "rental" : "session",
-                periodStart,
-                periodEnd,
-                reason: "outside_period",
-                slots: [],
-              })}
-            </p>
-          )}
-          {calendarReady &&
-            date &&
-            (date < periodStart || date > periodEnd) && (
+            </div>
+          </>
+        )}
+        {step === 1 && (
+          <>
+            <h2>Choose a package</h2>
+            <div className="selection">
+              {plans
+                .filter((p) => p.platform === platform && p.active)
+                .map((p) => (
+                  <button
+                    className="panel"
+                    key={p.id}
+                    aria-pressed={p.id === plan}
+                    onClick={() => {
+                      setPlan(p.id);
+                      setCoupon(null);
+                      setCode("");
+                      setPromoError("");
+                      setDate(initialDate || "");
+                      setSlot(undefined);
+                      go(2);
+                    }}
+                  >
+                    {p.name}
+                    <small>{duration(p.minutes)}</small>
+                    <strong>{money(planTotal(p))}</strong>
+                  </button>
+                ))}
+            </div>
+          </>
+        )}
+        {step === 2 && (
+          <>
+            <h2>{rental ? "Choose a pickup date" : "Choose a date"}</h2>
+            {!calendarReady && calendarFirst && !error && (
+              <p role="status">Checking available dates…</p>
+            )}
+            {!calendarFirst && (
               <p>
                 {availabilityMessage("outside_period", {
                   day: date,
@@ -971,404 +958,420 @@ export function Booking({
                 })}
               </p>
             )}
-          {calendarReady && days[date]?.reason && (
-            <p>{availabilityMessage(days[date].reason, days[date])}</p>
-          )}
-          {calendarReady && !calendarNext && (
-            <p>
-              There are no future times for this package in the current booking
-              window.
-            </p>
-          )}
-          {calendarNext && (
-            <div className="actions">
-              <button
-                className="button secondary"
-                onClick={() => selectDate(calendarNext.day)}
-              >
-                Select Next Available Date
-              </button>
-              <span>Next available {nextSlotLabel(calendarNext)}</span>
-            </div>
-          )}
-          {calendarReady &&
-            hoursLabel(days[date] ?? calendarNext ?? undefined) && (
-              <p>{hoursLabel(days[date] ?? calendarNext ?? undefined)}</p>
+            {calendarReady &&
+              date &&
+              (date < periodStart || date > periodEnd) && (
+                <p>
+                  {availabilityMessage("outside_period", {
+                    day: date,
+                    mode: rental ? "rental" : "session",
+                    periodStart,
+                    periodEnd,
+                    reason: "outside_period",
+                    slots: [],
+                  })}
+                </p>
+              )}
+            {calendarReady && days[date]?.reason && (
+              <p>{availabilityMessage(days[date].reason, days[date])}</p>
             )}
-          {error && (
-            <button
-              className="button secondary"
-              onClick={() => {
-                setError("");
-                setDateRefresh(dateRefresh + 1);
-              }}
-            >
-              Retry Calendar
-            </button>
-          )}
-          <div className="selection calendar">
-            {dates.map((d) => (
-              <button
-                key={d}
-                className="panel"
-                disabled={!days[d] || days[d].reason !== null}
-                aria-pressed={date === d}
-                onClick={() => selectDate(d)}
-              >
-                <CalendarDays size={20} />
-                {label(d)}
-                <small>{days[d] ? calendarStatus(days[d].reason) : ""}</small>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {step === 3 && (
-        <>
-          <h2>{rental ? "Choose a pickup time" : "Choose a start time"}</h2>
-          <p>
-            {label(date)} · {duration(selected?.minutes || 0)} · IST
-          </p>
-          {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
-          {loading ? (
-            <div className="skeleton" aria-label="Loading time slots" />
-          ) : (
-            availability?.reason && (
-              <p role="status">
-                {availabilityMessage(availability.reason, availability)}
+            {calendarReady && !calendarNext && (
+              <p>
+                There are no future times for this package in the current
+                booking window.
               </p>
-            )
-          )}
-          {availability?.next && (
-            <div className="actions">
+            )}
+            {calendarNext && (
+              <div className="actions">
+                <button
+                  className="button secondary"
+                  onClick={() => selectDate(calendarNext.day)}
+                >
+                  Select Next Available Date
+                </button>
+                <span>Next available {nextSlotLabel(calendarNext)}</span>
+              </div>
+            )}
+            {calendarReady &&
+              hoursLabel(days[date] ?? calendarNext ?? undefined) && (
+                <p>{hoursLabel(days[date] ?? calendarNext ?? undefined)}</p>
+              )}
+            {error && (
               <button
                 className="button secondary"
-                onClick={() => selectDate(availability.next!.day)}
-              >
-                Select Next Available Date
-              </button>
-              <span>Next available {nextSlotLabel(availability.next)}</span>
-            </div>
-          )}
-          <div className="slot-grid">
-            {slots.map((s) => (
-              <button
-                key={s.starts_at}
-                className="panel"
-                aria-pressed={s.starts_at === slot?.starts_at}
-                disabled={s.state !== "available"}
                 onClick={() => {
-                  setSlot(s);
-                  go(4);
+                  setError("");
+                  setDateRefresh(dateRefresh + 1);
                 }}
               >
-                {time(s.starts_at)}
-                <small>
-                  {s.state === "available"
-                    ? rental
-                      ? "Return " + ist(s.ends_at)
-                      : "Ends " + time(s.ends_at)
-                    : s.state}
-                </small>
+                Retry Calendar
               </button>
-            ))}
-          </div>
-          <form
-            className="panel preferred-time"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void useCustomTime();
-            }}
-          >
-            <h3>
-              {rental
-                ? "Choose a custom pickup time"
-                : "Choose a custom start time"}
-            </h3>
-            <label>
-              {rental ? "Pickup Time (IST)" : "Start time (IST)"}
-              <input
-                type="time"
-                required
-                value={customTime}
-                onChange={(e) => setCustomTime(e.target.value)}
-              />
-            </label>
-            {customEnd && (
-              <p>
-                {rental ? "Expected Return " : "Estimated end "}
-                <strong>{ist(customEnd.toISOString())} IST</strong>
-              </p>
             )}
-            <button
-              className="button secondary"
-              disabled={loading || !customEnd}
-            >
-              Check and Select Time
-            </button>
-          </form>
-        </>
-      )}
-      {step === 4 && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            go(5);
-          }}
-        >
-          <h2>Your details</h2>
-          <label>
-            Name
-            <input
-              required
-              minLength={2}
-              maxLength={100}
-              value={customer.name}
-              onChange={(e) =>
-                setCustomer({ ...customer, name: e.target.value })
-              }
-            />
-          </label>
-          <label>
-            Email
-            <input
-              required
-              type="email"
-              value={customer.email}
-              onChange={(e) =>
-                setCustomer({ ...customer, email: e.target.value })
-              }
-            />
-          </label>
-          <label>
-            Mobile number
-            <input
-              required
-              type="tel"
-              inputMode="tel"
-              autoComplete="tel"
-              maxLength={25}
-              pattern="(?:\+91[ ]?|91[ ]?)?[6-9][0-9]{9}"
-              placeholder="10-digit Indian mobile number"
-              value={customer.phone}
-              onChange={(e) =>
-                setCustomer({ ...customer, phone: e.target.value })
-              }
-            />
-          </label>
-          <fieldset className="delivery-options">
-            <legend>Where should we send your ticket and invoice?</legend>
-            <div>
-              {[
-                ["email", "Email"],
-                ["whatsapp", "WhatsApp"],
-                ["both", "Both"],
-              ].map(([value, name]) => (
-                <label
-                  key={value}
-                  className={customer.delivery === value ? "selected" : ""}
+            <div className="selection calendar">
+              {dates.map((d) => (
+                <button
+                  key={d}
+                  className="panel"
+                  disabled={!days[d] || days[d].reason !== null}
+                  aria-pressed={date === d}
+                  onClick={() => selectDate(d)}
                 >
-                  <input
-                    type="radio"
-                    name="ticket-delivery"
-                    checked={customer.delivery === value}
-                    onChange={() =>
-                      setCustomer({ ...customer, delivery: value })
-                    }
-                  />
-                  {name}
-                </label>
+                  <CalendarDays size={20} />
+                  {label(d)}
+                  <small>{days[d] ? calendarStatus(days[d].reason) : ""}</small>
+                </button>
               ))}
             </div>
-            <small>
-              Your private link appears after confirmation. Choosing WhatsApp
-              allows Escape to send your ticket to the mobile number above.
-            </small>
-          </fieldset>
-          <label>
-            Instagram username (optional)
-            <input
-              maxLength={50}
-              value={customer.instagram}
-              onChange={(e) =>
-                setCustomer({ ...customer, instagram: e.target.value })
-              }
-            />
-          </label>
-          <label>
-            Special requests (optional)
-            <textarea
-              maxLength={2000}
-              value={customer.notes}
-              onChange={(e) =>
-                setCustomer({ ...customer, notes: e.target.value })
-              }
-            />
-          </label>
-          <input
-            className="trap"
-            tabIndex={-1}
-            autoComplete="off"
-            aria-hidden="true"
-            value={customer.website}
-            onChange={(e) =>
-              setCustomer({ ...customer, website: e.target.value })
-            }
-          />
-          <label className="check">
-            <input
-              required
-              type="checkbox"
-              checked={customer.eligible}
-              onChange={(e) =>
-                setCustomer({ ...customer, eligible: e.target.checked })
-              }
-            />
-            {platform === "ps5"
-              ? "I meet the applicable age rating for GTA VI."
-              : "I meet the game’s age requirements and have guardian involvement where required."}
-          </label>
-          <label className="check">
-            <input
-              required
-              type="checkbox"
-              checked={customer.terms}
-              onChange={(e) =>
-                setCustomer({ ...customer, terms: e.target.checked })
-              }
-            />{" "}
-            I accept the{" "}
-            <Link href="/policies" target="_blank">
-              booking policies
-            </Link>
-            .
-          </label>
-          <button className="button">
-            Review Booking <ArrowRight size={17} />
-          </button>
-        </form>
-      )}
-      {step === 5 && selected && slot && (
-        <>
-          <h2>Review your booking</h2>
-          {replacing && (
-            <p role="status">
-              The previous checkout is closed. Review the promo and total to
-              create a new checkout.
+          </>
+        )}
+        {step === 3 && (
+          <>
+            <h2>{rental ? "Choose a pickup time" : "Choose a start time"}</h2>
+            <p>
+              {label(date)} · {duration(selected?.minutes || 0)} · IST
             </p>
-          )}
+            {hoursLabel(availability) && <p>{hoursLabel(availability)}</p>}
+            {loading ? (
+              <div className="skeleton" aria-label="Loading time slots" />
+            ) : (
+              availability?.reason && (
+                <p role="status">
+                  {availabilityMessage(availability.reason, availability)}
+                </p>
+              )
+            )}
+            {availability?.next && (
+              <div className="actions">
+                <button
+                  className="button secondary"
+                  onClick={() => selectDate(availability.next!.day)}
+                >
+                  Select Next Available Date
+                </button>
+                <span>Next available {nextSlotLabel(availability.next)}</span>
+              </div>
+            )}
+            <div className="slot-grid">
+              {slots.map((s) => (
+                <button
+                  key={s.starts_at}
+                  className="panel"
+                  aria-pressed={s.starts_at === slot?.starts_at}
+                  disabled={s.state !== "available"}
+                  onClick={() => {
+                    setSlot(s);
+                    go(4);
+                  }}
+                >
+                  {time(s.starts_at)}
+                  <small>
+                    {s.state === "available"
+                      ? rental
+                        ? "Return " + ist(s.ends_at)
+                        : "Ends " + time(s.ends_at)
+                      : s.state}
+                  </small>
+                </button>
+              ))}
+            </div>
+            <form
+              className="panel preferred-time"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void useCustomTime();
+              }}
+            >
+              <h3>
+                {rental
+                  ? "Choose a custom pickup time"
+                  : "Choose a custom start time"}
+              </h3>
+              <label>
+                {rental ? "Pickup Time (IST)" : "Start time (IST)"}
+                <input
+                  type="time"
+                  required
+                  value={customTime}
+                  onChange={(e) => setCustomTime(e.target.value)}
+                />
+              </label>
+              {customEnd && (
+                <p>
+                  {rental ? "Expected Return " : "Estimated end "}
+                  <strong>{ist(customEnd.toISOString())} IST</strong>
+                </p>
+              )}
+              <button
+                className="button secondary"
+                disabled={loading || !customEnd}
+              >
+                Check and Select Time
+              </button>
+            </form>
+          </>
+        )}
+        {step === 4 && (
           <form
-            className="coupon-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void applyCoupon();
+              go(5);
             }}
           >
+            <h2>Your details</h2>
             <label>
-              Promo code
+              Name
               <input
-                value={currentCoupon?.code ?? code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-                maxLength={24}
-                readOnly={Boolean(currentCoupon)}
-                disabled={promoBusy}
+                required
+                minLength={2}
+                maxLength={100}
+                value={customer.name}
+                onChange={(e) =>
+                  setCustomer({ ...customer, name: e.target.value })
+                }
               />
             </label>
-            {currentCoupon ? (
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => {
-                  setCoupon(null);
-                  setCode("");
-                  setPromoError("");
-                }}
-              >
-                Remove
-              </button>
-            ) : (
-              <button
-                className="button secondary"
-                disabled={promoBusy || !code.trim()}
-              >
-                {promoBusy ? "Applying…" : "Apply Promo"}
-              </button>
-            )}
-          </form>
-          {currentCoupon && (
-            <p className="promo-success" role="status">
-              ✓ Promo code applied successfully. You save{" "}
-              {money(currentCoupon.discount)}.
-            </p>
-          )}
-          {promoError && (
-            <p className="error" role="alert">
-              {promoError}
-            </p>
-          )}
-          <dl className="summary">
-            <dt>Platform</dt>
-            <dd>{platform === "ps5" ? "PlayStation 5" : "PC"}</dd>
-            <dt>Plan</dt>
-            <dd>
-              {selected.name} · {duration(selected.minutes)}
-            </dd>
-            {rental ? (
-              <RentalTimeFields
-                start={slot.starts_at}
-                end={slot.ends_at}
-                minutes={selected.minutes}
+            <label>
+              Email
+              <input
+                required
+                type="email"
+                value={customer.email}
+                onChange={(e) =>
+                  setCustomer({ ...customer, email: e.target.value })
+                }
               />
-            ) : (
-              <>
-                <dt>When</dt>
-                <dd>
-                  {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
-                </dd>
-              </>
-            )}
-            <dt>Base price</dt>
-            <dd>{money(selected.price)}</dd>
-            <dt>Discount</dt>
-            <dd>
-              {money(
-                selected.price - (currentCoupon?.total ?? planTotal(selected)),
-              )}
-            </dd>
-            <dt>Additional charges</dt>
-            <dd>₹0</dd>
-            <dt>Total</dt>
-            <dd>{money(currentCoupon?.total ?? planTotal(selected))}</dd>
-          </dl>
-          <p>
-            {(currentCoupon?.total ?? planTotal(selected)) > 0
-              ? checkoutEnabled
-                ? "Continue to checkout to hold this slot and review the payment instructions."
-                : "Online checkout is currently unavailable. Retry when payments are available or contact Escape."
-              : "There is no payment due for this booking."}
-          </p>
-          <div className="actions">
-            <button
-              className="button"
-              disabled={loading || promoBusy}
-              onClick={submit}
-            >
-              {loading
-                ? "Reserving…"
-                : (currentCoupon?.total ?? planTotal(selected)) > 0
-                  ? error
-                    ? "Retry Checkout"
-                    : "Continue to Checkout"
-                  : "Submit Booking"}
-            </button>
-            {(error || !checkoutEnabled) && (
-              <Link className="button secondary" href="/contact">
-                Contact Escape
+            </label>
+            <label>
+              Mobile number
+              <input
+                required
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                maxLength={25}
+                pattern="(?:\+91[ ]?|91[ ]?)?[6-9][0-9]{9}"
+                placeholder="10-digit Indian mobile number"
+                value={customer.phone}
+                onChange={(e) =>
+                  setCustomer({ ...customer, phone: e.target.value })
+                }
+              />
+            </label>
+            <fieldset className="delivery-options">
+              <legend>Where should we send your ticket and invoice?</legend>
+              <div>
+                {[
+                  ["email", "Email"],
+                  ["whatsapp", "WhatsApp"],
+                  ["both", "Both"],
+                ].map(([value, name]) => (
+                  <label
+                    key={value}
+                    className={customer.delivery === value ? "selected" : ""}
+                  >
+                    <input
+                      type="radio"
+                      name="ticket-delivery"
+                      checked={customer.delivery === value}
+                      onChange={() =>
+                        setCustomer({ ...customer, delivery: value })
+                      }
+                    />
+                    {name}
+                  </label>
+                ))}
+              </div>
+              <small>
+                Your private link appears after confirmation. Choosing WhatsApp
+                allows Escape to send your ticket to the mobile number above.
+              </small>
+            </fieldset>
+            <label>
+              Instagram username (optional)
+              <input
+                maxLength={50}
+                value={customer.instagram}
+                onChange={(e) =>
+                  setCustomer({ ...customer, instagram: e.target.value })
+                }
+              />
+            </label>
+            <label>
+              Special requests (optional)
+              <textarea
+                maxLength={2000}
+                value={customer.notes}
+                onChange={(e) =>
+                  setCustomer({ ...customer, notes: e.target.value })
+                }
+              />
+            </label>
+            <input
+              className="trap"
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              value={customer.website}
+              onChange={(e) =>
+                setCustomer({ ...customer, website: e.target.value })
+              }
+            />
+            <label className="check">
+              <input
+                required
+                type="checkbox"
+                checked={customer.eligible}
+                onChange={(e) =>
+                  setCustomer({ ...customer, eligible: e.target.checked })
+                }
+              />
+              {platform === "ps5"
+                ? "I meet the applicable age rating for GTA VI."
+                : "I meet the game’s age requirements and have guardian involvement where required."}
+            </label>
+            <label className="check">
+              <input
+                required
+                type="checkbox"
+                checked={customer.terms}
+                onChange={(e) =>
+                  setCustomer({ ...customer, terms: e.target.checked })
+                }
+              />{" "}
+              I accept the{" "}
+              <Link href="/policies" target="_blank">
+                booking policies
               </Link>
+              .
+            </label>
+            <button className="button">
+              Review Booking <ArrowRight size={17} />
+            </button>
+          </form>
+        )}
+        {step === 5 && selected && slot && (
+          <>
+            <h2>Review your booking</h2>
+            {replacing && (
+              <p role="status">
+                The previous checkout is closed. Review the promo and total to
+                create a new checkout.
+              </p>
             )}
-          </div>
-        </>
-      )}
+            <form
+              className="coupon-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void applyCoupon();
+              }}
+            >
+              <label>
+                Promo code
+                <input
+                  value={currentCoupon?.code ?? code}
+                  onChange={(e) => setCode(e.target.value.toUpperCase())}
+                  maxLength={24}
+                  readOnly={Boolean(currentCoupon)}
+                  disabled={promoBusy}
+                />
+              </label>
+              {currentCoupon ? (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => {
+                    setCoupon(null);
+                    setCode("");
+                    setPromoError("");
+                  }}
+                >
+                  Remove
+                </button>
+              ) : (
+                <button
+                  className="button secondary"
+                  disabled={promoBusy || !code.trim()}
+                >
+                  {promoBusy ? "Applying…" : "Apply Promo"}
+                </button>
+              )}
+            </form>
+            {currentCoupon && (
+              <p className="promo-success" role="status">
+                ✓ Promo code applied successfully. You save{" "}
+                {money(currentCoupon.discount)}.
+              </p>
+            )}
+            {promoError && (
+              <p className="error" role="alert">
+                {promoError}
+              </p>
+            )}
+            <dl className="summary">
+              <dt>Platform</dt>
+              <dd>{platform === "ps5" ? "PlayStation 5" : "PC"}</dd>
+              <dt>Plan</dt>
+              <dd>
+                {selected.name} · {duration(selected.minutes)}
+              </dd>
+              {rental ? (
+                <RentalTimeFields
+                  start={slot.starts_at}
+                  end={slot.ends_at}
+                  minutes={selected.minutes}
+                />
+              ) : (
+                <>
+                  <dt>When</dt>
+                  <dd>
+                    {ist(slot.starts_at)} – {ist(slot.ends_at)} IST
+                  </dd>
+                </>
+              )}
+              <dt>Base price</dt>
+              <dd>{money(selected.price)}</dd>
+              <dt>Discount</dt>
+              <dd>
+                {money(
+                  selected.price -
+                    (currentCoupon?.total ?? planTotal(selected)),
+                )}
+              </dd>
+              <dt>Additional charges</dt>
+              <dd>₹0</dd>
+              <dt>Total</dt>
+              <dd>{money(currentCoupon?.total ?? planTotal(selected))}</dd>
+            </dl>
+            <p>
+              {(currentCoupon?.total ?? planTotal(selected)) > 0
+                ? checkoutEnabled
+                  ? "Continue to checkout to hold this slot and review the payment instructions."
+                  : "Online checkout is currently unavailable. Retry when payments are available or contact Escape."
+                : "There is no payment due for this booking."}
+            </p>
+            <div className="actions">
+              <button
+                className="button"
+                disabled={loading || promoBusy}
+                onClick={submit}
+              >
+                {loading
+                  ? "Reserving…"
+                  : (currentCoupon?.total ?? planTotal(selected)) > 0
+                    ? error
+                      ? "Retry Checkout"
+                      : "Continue to Checkout"
+                    : "Submit Booking"}
+              </button>
+              {(error || !checkoutEnabled) && (
+                <Link className="button secondary" href="/contact">
+                  Contact Escape
+                </Link>
+              )}
+            </div>
+          </>
+        )}
+      </div>
       {error && (
         <p className="error" role="alert">
           {error}
@@ -1498,8 +1501,9 @@ export function Tracking() {
     };
   }, []);
   return (
-    <div className="panel booking-panel">
+    <div className="panel booking-panel tracking-portal">
       <form
+        className="tracking-lookup"
         onSubmit={(e) => {
           e.preventDefault();
           void lookup(key);
@@ -1566,35 +1570,37 @@ export function Tracking() {
                       : "Show the private QR at check-in. Include the QR if you take a screenshot. Staff can redeem the ticket once during your scheduled window."}
                   </p>
                 )}
-                <button
-                  className="button"
-                  onClick={() => void downloadInvoice()}
-                >
-                  Download PDF Invoice
-                </button>
-                {result.ticket.state === "available" && (
+                <div className="ticket-actions" aria-label="Ticket downloads">
+                  {result.ticket.state === "available" && (
+                    <button
+                      className="button ticket-primary"
+                      onClick={() =>
+                        void saveInvoice(
+                          activeKey,
+                          result.booking.reference + "-ticket",
+                          "ticket pdf",
+                        ).catch((e) => setError(e.message))
+                      }
+                    >
+                      Download Gaming Ticket
+                    </button>
+                  )}
                   <button
                     className="button secondary"
-                    onClick={() =>
-                      void saveInvoice(
-                        activeKey,
-                        result.booking.reference + "-ticket",
-                        "ticket pdf",
-                      ).catch((e) => setError(e.message))
-                    }
+                    onClick={() => void downloadInvoice()}
                   >
-                    Download Gaming Ticket
+                    Download PDF Invoice
                   </button>
-                )}
-                {result.ticket.qr && (
-                  <a
-                    className="button secondary"
-                    download={result.booking.reference + "-ticket.png"}
-                    href={result.ticket.qr}
-                  >
-                    Save Ticket QR
-                  </a>
-                )}
+                  {result.ticket.qr && (
+                    <a
+                      className="button secondary"
+                      download={result.booking.reference + "-ticket.png"}
+                      href={result.ticket.qr}
+                    >
+                      Save Ticket QR
+                    </a>
+                  )}
+                </div>
               </div>
               <div className="ticket-codes">
                 {result.ticket.qr && (
@@ -1616,7 +1622,7 @@ export function Tracking() {
                       alt="Gaming ticket barcode for check-in"
                     />
                     <a
-                      className="text-link"
+                      className="button secondary"
                       download={result.booking.reference + "-barcode.png"}
                       href={result.ticket.barcode}
                     >

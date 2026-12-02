@@ -58,7 +58,14 @@ const labels: Record<string, string> = {
 export function StatusPill({ value }: { value: string }) {
   const key = value.trim().toLowerCase();
   return (
-    <span className={"status-chip tone-" + (tones[key] ?? "muted")}>
+    <span
+      className={"status-chip tone-" + (tones[key] ?? "muted")}
+      data-active={
+        ["started", "active session", "rental active", "finishing"].includes(
+          key,
+        ) || undefined
+      }
+    >
       {labels[key] ?? value.replaceAll("_", " ")}
     </span>
   );

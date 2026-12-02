@@ -1584,7 +1584,7 @@ progress {
 }
 .hero-copy {
   padding: 10px 0 0;
-  animation: arena-arrive 0.45s ease-out both;
+
 }
 @keyframes arena-arrive {
   from {
@@ -2456,99 +2456,7 @@ progress {
     radial-gradient(ellipse at 75% 10%, #44386b80, transparent 63%),
     linear-gradient(115deg, #121e3b, #101329 76%);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .page-head h1,
-  .page-head p {
-    animation: arena-entrance 650ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .brand-art {
-    animation: arena-entrance 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .hero-copy {
-    animation: none;
-  }
-  .hero-line {
-    display: block;
-    animation: hero-line-in 760ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .hero-line:nth-child(2) {
-    animation-delay: 160ms;
-  }
-  .hero-line:nth-child(3) {
-    animation:
-      hero-line-in 760ms 300ms cubic-bezier(0.16, 1, 0.3, 1) both,
-      arena-gradient 1350ms 350ms ease-out both;
-    background-size: 170% 100%;
-  }
-  .hero-copy > p,
-  .hero-offer,
-  .hero-copy > .actions {
-    animation: arena-entrance 700ms 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .hero-offer {
-    animation-delay: 440ms;
-  }
-  .hero-copy > .actions {
-    animation-delay: 540ms;
-  }
-  .hero-art {
-    animation: arena-art 1200ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .section-heading.arena-revealed,
-  .v2-price-card.arena-revealed {
-    animation: arena-entrance 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .v2-price-card.arena-revealed {
-    animation-delay: 90ms;
-    animation-delay: calc(mod(var(--card-order, 0), 4) * 90ms);
-  }
-  .v2-price-card:focus-within {
-    box-shadow: 0 10px 32px #526caa55;
-  }
-}
-.hero-line {
-  display: block;
-}
-@keyframes hero-line-in {
-  from {
-    opacity: 0;
-    clip-path: inset(0 0 55%);
-    translate: 0 18px;
-  }
-  to {
-    opacity: 1;
-    clip-path: inset(0);
-    translate: none;
-  }
-}
-@keyframes arena-entrance {
-  from {
-    opacity: 0.2;
-    translate: 0 16px;
-  }
-  to {
-    opacity: 1;
-    translate: none;
-  }
-}
-@keyframes arena-art {
-  from {
-    opacity: 0.48;
-    scale: 1.045;
-  }
-  to {
-    opacity: 1;
-    scale: 1;
-  }
-}
-@keyframes arena-gradient {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0 0;
-  }
-}
+.hero-line { display:block; }
 .route-loading {
   display: flex;
   align-items: center;
