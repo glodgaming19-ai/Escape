@@ -20,7 +20,11 @@ import { pushPublicKey, trustedPushEndpoint } from "../../../lib/alerts";
 import { allowedOrigin } from "../../../lib/request-origin";
 import { invoicePdf, ticketBarcode } from "../../../lib/tickets";
 import { ticketScanCode } from "../../../lib/ticket-barcode";
-import { dispatchTicketDeliveries } from "../../../lib/ticket-delivery";
+import {
+  deliveryCapabilities,
+  deliveryTrackingKey,
+  dispatchTicketDeliveries,
+} from "../../../lib/ticket-delivery";
 import {
   isSchemaError,
   logAdminRead,
@@ -164,10 +168,34 @@ const bookingFields =
 const gatewayFields =
   "order_id,booking_id,amount,state,created_at,expires_at,transaction_ref,verified_at,review_reason,review_resolution,method,purpose";
 
+let healthRequest: { at: number; result: Promise<unknown> } | undefined;
 export async function GET(req: NextRequest) {
   const user = await admin();
   if (!user) return fail("Sign in required.", 401);
   const client = db();
+  if (req.nextUrl.searchParams.has("health")) {
+    if (!healthRequest || Date.now() - healthRequest.at > 45000) {
+      healthRequest = {
+        at: Date.now(),
+        result: (async () => {
+          const start = performance.now();
+          const { data, error } = await client.rpc(
+            "arena_infrastructure_health",
+          );
+          if (error) logAdminRead("infrastructure health", error.code);
+          return {
+            metrics: error ? null : data,
+            checkedAt: new Date().toISOString(),
+            responseMs: Math.round(performance.now() - start),
+            gateway: safeGatewaySettings(),
+            schedulerConfigured: Boolean(process.env.CRON_SECRET),
+            delivery: deliveryCapabilities(),
+          };
+        })(),
+      };
+    }
+    return out(await healthRequest.result);
+  }
   const requestedBooking = req.nextUrl.searchParams.get("booking");
   if (requestedBooking) {
     const parsed = uuid.safeParse(requestedBooking);
@@ -183,6 +211,27 @@ export async function GET(req: NextRequest) {
       return fail("Could not read booking details.", 503);
     }
     if (!booking) return fail("Booking not found.", 404);
+    const details = await client
+      .from("bookings")
+      .select("offline_method")
+      .eq("id", id)
+      .maybeSingle();
+    const actualMethod = details.data?.offline_method ?? null;
+    const privateKey = deliveryTrackingKey(booking.reference);
+    const matching =
+      privateKey &&
+      (
+        await client
+          .from("bookings")
+          .select("id")
+          .eq("id", id)
+          .eq(
+            "tracking_hash",
+            createHash("sha256").update(privateKey).digest("hex"),
+          )
+          .maybeSingle()
+      ).data;
+    const tracking = matching ? "/track#" + privateKey : null;
     const document = req.nextUrl.searchParams.get("document");
     if (document === "invoice" || document === "ticket") {
       const { data: ticket, error: ticketError } = await client
@@ -225,7 +274,11 @@ export async function GET(req: NextRequest) {
           sum + (order.payable_amount ?? order.amount) - order.amount,
         0,
       );
-      const pdf = await invoicePdf(booking, ticket, adjustment);
+      const pdf = await invoicePdf(
+        { ...booking, offline_method: actualMethod },
+        ticket,
+        adjustment,
+      );
       return new Response(new Uint8Array(pdf).buffer, {
         headers: {
           "Content-Type": "application/pdf",
@@ -242,6 +295,11 @@ export async function GET(req: NextRequest) {
         .eq("booking_id", id)
         .order("id", { ascending: false })
         .limit(30),
+      gatewayOrders: client
+        .from("gateway_orders")
+        .select("order_id,state,transaction_ref,method,purpose,review_reason")
+        .eq("booking_id", id)
+        .limit(20),
       ledger: client
         .from("payments")
         .select("id,amount,created_at")
@@ -254,6 +312,10 @@ export async function GET(req: NextRequest) {
         .eq("target", booking.reference)
         .order("created_at", { ascending: false })
         .limit(20),
+      deliveries: client
+        .from("ticket_deliveries")
+        .select("channel,state,attempts,last_attempt_at,sent_at,failure_reason")
+        .eq("booking_id", id),
       notesActivity: client
         .from("audit_logs")
         .select("id,action,created_at")
@@ -266,7 +328,15 @@ export async function GET(req: NextRequest) {
         .eq("booking_id", id)
         .limit(1),
     });
-    return out({ ...datasets, unavailable });
+    return out({
+      ...datasets,
+      unavailable,
+      tracking,
+      actualMethod,
+      total: booking.total,
+      payment: booking.payment,
+      deliveryCapabilities: deliveryCapabilities(),
+    });
   }
   const compatibility: string[] = [];
   async function bookings() {
@@ -276,7 +346,7 @@ export async function GET(req: NextRequest) {
         .select(fields)
         .order("starts_at", { ascending: false });
     const current = await select(
-      bookingFields + ",archived_at,delivery_preference",
+      bookingFields + ",archived_at,delivery_preference,offline_method",
     );
     if (!isSchemaError(current.error?.code)) return current;
     logAdminRead("bookings archive and delivery fields", current.error?.code);
@@ -662,7 +732,7 @@ export async function POST(req: NextRequest) {
         })
         .safeParse(body);
       if (!p.success) return fail("Confirm which unpaid bookings to cancel.");
-      const { data, error } = await client.rpc("arena_cancel_unpaid_bookings", {
+      const { data, error } = await client.rpc("arena_cancel_unpaid_report", {
         p_ids: p.data.ids,
         p_actor: user.id,
       });
@@ -675,14 +745,26 @@ export async function POST(req: NextRequest) {
           409,
         );
       }
-      return out({ count: data });
+      if (data.issues?.length)
+        return fail(
+          data.issues
+            .map(
+              (item: { reference?: string; reason: string }) =>
+                (item.reference ?? "Selection") + " — " + item.reason,
+            )
+            .join(" · "),
+          409,
+        );
+      return out(data);
     }
     case "ticket": {
       const p = z
         .object({
           code: z.string().trim().min(4).max(80),
           redeem: z.boolean(),
-          override: z.enum(["too_early", "too_late"]).optional(),
+          override: z
+            .enum(["too_early", "too_late", "outside_schedule"])
+            .optional(),
           overrideReason: z.string().trim().min(5).max(240).optional(),
         })
         .safeParse(body);
@@ -809,7 +891,6 @@ export async function POST(req: NextRequest) {
             "completed",
             "no-show",
             "expired",
-            "received",
             "refunded",
           ]),
           start: iso.optional(),
@@ -885,41 +966,177 @@ export async function POST(req: NextRequest) {
           )
         : out({ ok: true });
     }
+    case "retry ticket email": {
+      const p = z
+        .object({ id: uuid, confirmed: z.literal(true) })
+        .safeParse(body);
+      if (!p.success || !deliveryCapabilities().email)
+        return fail("Email retry is unavailable.");
+      const { data, error } = await client
+        .from("ticket_deliveries")
+        .update({
+          state: "pending",
+          attempts: 0,
+          next_attempt_at: new Date().toISOString(),
+        })
+        .eq("booking_id", p.data.id)
+        .eq("channel", "email")
+        .eq("state", "failed")
+        .select("booking_id")
+        .maybeSingle();
+      if (error || !data)
+        return fail("Only failed email deliveries can be retried.", 409);
+      await client.from("audit_logs").insert({
+        actor: user.id,
+        action: "retry ticket email",
+        target: p.data.id,
+      });
+      after(() => dispatchTicketDeliveries(p.data.id));
+      return out({ ok: true });
+    }
+    case "offline payment": {
+      const p = z
+        .object({
+          id: uuid,
+          confirmed: z.literal(true),
+          method: z.enum(["cash", "upi", "other", "complimentary"]),
+          received: price,
+          utr: z
+            .string()
+            .regex(/^\d{12}$/)
+            .nullable(),
+          note: z.string().trim().max(500),
+        })
+        .safeParse(body);
+      if (!p.success)
+        return fail("Confirm the actual payment method and amount.");
+      const v = p.data;
+      const { error } = await client.rpc("arena_record_offline_payment", {
+        p_id: v.id,
+        p_actor: user.id,
+        p_method: v.method,
+        p_amount: v.received,
+        p_reference: v.utr,
+        p_notes: v.note,
+      });
+      if (error)
+        return fail(
+          "Payment could not be recorded. Check the amount, reservation and payment history, or reschedule before accepting payment.",
+          409,
+        );
+      after(() => dispatchTicketDeliveries(v.id));
+      return out({ ok: true });
+    }
+    case "reverse offline": {
+      const p = z
+        .object({
+          id: uuid,
+          confirmed: z.literal(true),
+          note: z.string().trim().min(5).max(500),
+        })
+        .safeParse(body);
+      if (!p.success) return fail("Confirm the reversal and give a reason.");
+      const { error } = await client.rpc("arena_reverse_offline_payment", {
+        p_id: p.data.id,
+        p_actor: user.id,
+        p_notes: p.data.note,
+      });
+      return error
+        ? fail("This payment requires staff review before reversal.", 409)
+        : out({ ok: true });
+    }
     case "manual": {
       const b = z
         .object({
           name: text(100),
-          email: z.string().trim().email().max(254),
+          email: z
+            .union([z.string().trim().email().max(254), z.literal("")])
+            .optional(),
+          phone: z
+            .string()
+            .regex(/^\+91[6-9]\d{9}$/)
+            .nullable()
+            .optional(),
+          whatsapp: z
+            .string()
+            .regex(/^\+91[6-9]\d{9}$/)
+            .nullable()
+            .optional(),
           plan: text(48),
           start: iso,
           eligible: z.literal(true),
+          delivery: z
+            .enum(["email", "whatsapp", "both", "in_person"])
+            .default("in_person"),
+          method: z
+            .enum([
+              "later",
+              "famgateway",
+              "cash",
+              "upi",
+              "other",
+              "complimentary",
+            ])
+            .default("later"),
+          minutes: z.number().int().min(1).max(1440).optional(),
+          discount: price.optional(),
+          extra: price.optional(),
+          received: price.optional(),
+          utr: z
+            .union([z.string().regex(/^\d{12}$/), z.literal("")])
+            .optional(),
+          instagram: z.string().max(100).optional(),
+          notes: z.string().max(1000).optional(),
+          internal: z.string().max(1000).optional(),
+          paymentNote: z.string().max(500).optional(),
         })
         .safeParse(body);
       if (!b.success)
-        return fail("Enter valid booking details and confirm eligibility.");
-      const v = b.data,
-        key = randomBytes(32).toString("hex");
-      const d = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" })
-        .format(new Date(v.start))
-        .replaceAll("-", "");
+        return fail("Check contact, booking, eligibility and payment details.");
+      const v = b.data;
+      if (
+        v.method === "famgateway" &&
+        (!famGatewayAcceptingPayments() ||
+          Date.parse(v.start) <= Date.now() + 300000)
+      )
+        return fail(
+          "FamGateway checkout is unavailable or this slot is too soon.",
+          409,
+        );
       const ref =
-        "ESC-" + d + "-" + randomBytes(4).toString("hex").toUpperCase();
-      const r = await client.rpc("arena_book", {
-        p_plan: v.plan,
-        p_start: v.start,
-        p_name: v.name,
-        p_email: v.email,
-        p_instagram: "",
-        p_notes: "",
-        p_hash: createHash("sha256").update(key).digest("hex"),
-        p_reference: ref,
-        p_eligible: true,
+        "ESC-" +
+        new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" })
+          .format(new Date(v.start))
+          .replaceAll("-", "") +
+        "-" +
+        randomBytes(4).toString("hex").toUpperCase();
+      const deliveryKey = deliveryTrackingKey(ref);
+      const key = deliveryKey ?? randomBytes(32).toString("hex");
+      const { data, error } = await client.rpc("arena_front_desk_book", {
+        p: {
+          ...v,
+          reference: ref,
+          hash: createHash("sha256").update(key).digest("hex"),
+          automated: Boolean(deliveryKey),
+        },
+        p_actor: user.id,
       });
-      if (r.error)
-        return fail("This booking cannot be made at the selected time.", 409);
-      await client
-        .from("audit_logs")
-        .insert({ actor: user.id, action: "manual booking", target: ref });
+      const booking = Array.isArray(data) ? data[0] : data;
+      if (error || !booking)
+        return fail(
+          "Booking could not be created. Check contact requirements, amount received and slot availability.",
+          409,
+        );
+      if (v.method === "famgateway") {
+        const checkout = await initializeGatewayCheckout({
+          purpose: "booking",
+          id: booking.id,
+          amount: booking.total,
+        });
+        if (!checkout.ok) return fail(checkout.message, 503);
+      }
+      if (booking.payment === "received")
+        after(() => dispatchTicketDeliveries(booking.id));
       return out({ ok: true, tracking: "/track#" + key, reference: ref });
     }
     case "block": {

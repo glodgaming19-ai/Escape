@@ -7,6 +7,44 @@ let player: HTMLAudioElement | undefined;
 let fadeFrame = 0;
 const listeners = new Set<(playing: boolean) => void>();
 
+let checkoutClaims = 0;
+let resumeAfterCheckout = false;
+export function claimPaymentSilence() {
+  checkoutClaims++;
+  if (checkoutClaims === 1) {
+    resumeAfterCheckout = Boolean(player && !player.paused);
+    if (resumeAfterCheckout && player) {
+      cancelAnimationFrame(fadeFrame);
+      player.pause();
+    }
+  }
+  return () => {
+    checkoutClaims = Math.max(0, checkoutClaims - 1);
+    if (
+      !checkoutClaims &&
+      resumeAfterCheckout &&
+      player &&
+      localStorage.getItem("escape-master-mute") !== "on"
+    ) {
+      const audio = player;
+      audio.volume = 0;
+      void audio
+        .play()
+        .then(() =>
+          fade(
+            audio,
+            Math.min(
+              1,
+              Number(localStorage.getItem("escape-music-volume") ?? 25) / 100,
+            ),
+          ),
+        )
+        .catch(() => {});
+      resumeAfterCheckout = false;
+    }
+  };
+}
+
 function fade(audio: HTMLAudioElement, target: number, pause = false) {
   cancelAnimationFrame(fadeFrame);
   const initial = audio.volume;
@@ -22,6 +60,8 @@ function fade(audio: HTMLAudioElement, target: number, pause = false) {
 
 export function ArenaAudio({ music = true }: { music?: boolean }) {
   const [playing, setPlaying] = useState(false);
+  const [master, setMaster] = useState(false);
+  const [effectVolume, setEffectVolume] = useState(45);
   const [effects, setEffects] = useState(false);
   const [resume, setResume] = useState(false);
   const [volume, setVolume] = useState(25);
@@ -30,6 +70,10 @@ export function ArenaAudio({ music = true }: { music?: boolean }) {
     setPlaying(Boolean(player && !player.paused));
     setEffects(soundEnabled());
     try {
+      setMaster(localStorage.getItem("escape-master-mute") === "on");
+      setEffectVolume(
+        Number(localStorage.getItem("escape-effects-volume") ?? 45),
+      );
       setResume(localStorage.getItem("escape-music-muted") === "false");
       const saved = localStorage.getItem("escape-music-volume");
       if (saved !== null && /^\d+$/.test(saved))
@@ -42,6 +86,14 @@ export function ArenaAudio({ music = true }: { music?: boolean }) {
   }, []);
   async function toggleMusic() {
     setError("");
+    if (checkoutClaims || master) {
+      setError(
+        checkoutClaims
+          ? "Music pauses during checkout."
+          : "Turn off master mute to start music.",
+      );
+      return;
+    }
     try {
       if (!player) {
         player = new Audio("/arena-after-hours.mp3");
@@ -82,6 +134,37 @@ export function ArenaAudio({ music = true }: { music?: boolean }) {
       </summary>
       <div className="audio-panel">
         <strong>Audio</strong>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={master}
+            onChange={(event) => {
+              setMaster(event.target.checked);
+              localStorage.setItem(
+                "escape-master-mute",
+                event.target.checked ? "on" : "off",
+              );
+              if (event.target.checked && player) {
+                cancelAnimationFrame(fadeFrame);
+                player.pause();
+              }
+            }}
+          />{" "}
+          Master mute
+        </label>
+        <label>
+          Sound effects volume
+          <input
+            type="range"
+            min="0"
+            max="100"
+            value={effectVolume}
+            onChange={(event) => {
+              setEffectVolume(Number(event.target.value));
+              localStorage.setItem("escape-effects-volume", event.target.value);
+            }}
+          />
+        </label>
         {music && (
           <>
             <button

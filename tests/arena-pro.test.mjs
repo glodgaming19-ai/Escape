@@ -561,14 +561,14 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       "activated",
     );
     assert.equal((await scanTimed(true, "too_early", actor)).state, "redeemed");
-    assert.equal(
+    assert.match(
       (
         await first(
           "select action from audit_logs where target='DELIVERY' and actor=$1",
           [actor],
         )
       ).action,
-      "override ticket window: too_early · Guest arrived early",
+      /^override ticket window: too_early · Guest arrived early · .* → .* \/ .* → /,
     );
     await q("select arena_live_action($1,'complete',null,null,'')", [
       delivery.id,
@@ -651,6 +651,154 @@ test("expanded packages, shared display, coupons, verified tickets, sessions and
       ...siteBefore,
       settings: { ...siteBefore.settings, contactPhone: "+919226462473" },
     });
+    const desk = async (reference, at, method, received, phone = null) =>
+      await first("select * from arena_front_desk_book($1,$2)", [
+        {
+          reference,
+          hash: reference + "-private",
+          start: at,
+          method,
+          received,
+          name: "Walk-in",
+          phone,
+          plan: "quick",
+          delivery: "in_person",
+        },
+        actor,
+      ]);
+    const walkin = await desk("DESK-CASH", clock("22:30", next), "cash", 4900);
+    assert.equal(walkin.email, null);
+    assert.equal(walkin.payment, "received");
+    assert.equal(
+      (
+        await first("select amount from payments where booking_id=$1", [
+          walkin.id,
+        ])
+      ).amount,
+      4900,
+    );
+    assert.ok(
+      await first("select code from gaming_tickets where booking_id=$1", [
+        walkin.id,
+      ]),
+    );
+    await q("select arena_reverse_offline_payment($1,$2,'Cash was returned')", [
+      walkin.id,
+      actor,
+    ]);
+    assert.equal(
+      (
+        await first(
+          "select sum(amount)::int amount from payments where booking_id=$1",
+          [walkin.id],
+        )
+      ).amount,
+      0,
+    );
+
+    const mixed = await desk(
+      "DESK-MIXED",
+      clock("22:30", next),
+      "famgateway",
+      0,
+    );
+    await q("select arena_gateway_prepare($1)", [mixed.id]);
+    await attachAdjusted(
+      await journal("booking", mixed.id, 4900, "fg_DESKMIX1"),
+      4900,
+    );
+    await q(
+      "select arena_record_offline_payment($1,$2,'upi',4900,'111111111199','Paid at desk')",
+      [mixed.id, actor],
+    );
+    await assert.rejects(
+      q(
+        "select arena_record_offline_payment($1,$2,'cash',4900,null,'Duplicate')",
+        [mixed.id, actor],
+      ),
+    );
+    assert.equal(
+      await settle("fg_DESKMIX1", 4900, 4900, "111111111198"),
+      "review",
+    );
+    assert.equal(
+      (
+        await first(
+          "select count(*)::int amount from payments where booking_id=$1",
+          [mixed.id],
+        )
+      ).amount,
+      1,
+    );
+
+    const pending = await desk(
+      "DESK-CANCEL",
+      clock("23:00", next),
+      "famgateway",
+      0,
+    );
+    const pending2 = await desk(
+      "DESK-CANCEL-2",
+      clock("23:30", next),
+      "later",
+      0,
+    );
+    await q("select arena_gateway_prepare($1)", [pending.id]);
+    await attachAdjusted(
+      await journal("booking", pending.id, 4900, "fg_DESKCANC"),
+      4900,
+    );
+    assert.equal(
+      (
+        await first(
+          "select arena_cancel_unpaid_report(array[$1,$2]::uuid[],$3) report",
+          [pending.id, pending2.id, actor],
+        )
+      ).report.count,
+      2,
+    );
+    assert.equal((await slot("quick", "23:00", next)).state, "available");
+    assert.equal((await slot("quick", "23:30", next)).state, "available");
+    assert.equal(
+      await settle("fg_DESKCANC", 4900, 4900, "111111111197"),
+      "review",
+    );
+
+    await q("select arena_live_action($1,'complete',null,null,'')", [
+      providerExpired.id,
+    ]);
+    await q("delete from resource_reservations where booking_id=$1", [
+      providerExpired.id,
+    ]);
+    await q(
+      "update bookings set starts_at='2026-12-21 10:30+05:30',ends_at='2026-12-21 10:45+05:30' where id=$1",
+      [mixed.id],
+    );
+    const fixed = new Date("2026-12-21T05:00:00Z");
+    if (Date.now() < fixed.getTime()) {
+      await q(
+        "update website_settings set value=jsonb_set(jsonb_set(value,'{settings,start}',to_jsonb('2026-12-21'::text)),'{settings,end}',to_jsonb('2026-12-27'::text))",
+      );
+      const scheduled = await first(
+        "select arena_ticket_scan('DESK-MIXED',false,null,$1,null) result",
+        [actor],
+      );
+      assert.equal(scheduled.result.restriction, "outside_dates");
+      const activation = await first(
+        "select arena_ticket_scan('DESK-MIXED',true,'too_early',$1,'Approved outside festival') result",
+        [actor],
+      );
+      assert.equal(activation.result.state, "activated");
+      assert.equal(
+        Date.parse(activation.result.session_end) -
+          Date.parse(activation.result.checked_in_at),
+        900000,
+      );
+    }
+    assert.ok(
+      (await first("select arena_infrastructure_health() health")).health
+        .database_bytes > 0,
+    );
     await db.exec("set role anon");
     await assert.rejects(q("select * from ticket_deliveries"), {
       code: "42501",

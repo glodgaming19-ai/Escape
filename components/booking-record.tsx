@@ -6,6 +6,29 @@ import { ist, money } from "../lib/content";
 import { StatusPill } from "./status-pill";
 
 type RecordData = {
+  tracking?: string;
+  total?: number;
+  payment?: string;
+  gatewayOrders?: {
+    order_id: string;
+    state: string;
+    transaction_ref?: string;
+    method?: string;
+    purpose?: string;
+    review_reason?: string;
+  }[];
+
+  actualMethod?: string;
+  deliveries?: {
+    channel: "email" | "whatsapp";
+    state: string;
+    attempts: number;
+    last_attempt_at?: string;
+    sent_at?: string;
+    failure_reason?: string;
+  }[];
+  deliveryCapabilities?: { email: boolean; whatsapp: boolean };
+
   history?: { id: number; status: string; created_at: string }[];
   activity?: { id: number; action: string; created_at: string }[];
   notesActivity?: { id: number; action: string; created_at: string }[];
@@ -58,6 +81,39 @@ export function BookingRecord({
       setError((failure as Error).message);
     }
   }
+  async function retryDelivery() {
+    if (!confirm("Retry the failed ticket email?")) return;
+    const response = await fetch("/api/admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "retry ticket email",
+        id,
+        confirmed: true,
+      }),
+    });
+    if (!response.ok) setError((await response.json()).error);
+    else setRefresh((i) => i + 1);
+  }
+  const received = record?.ledger?.reduce((sum, p) => sum + p.amount, 0) ?? 0;
+  const [checking, setChecking] = useState(false);
+  async function checkGateway(order: string) {
+    setChecking(true);
+    setError("");
+    try {
+      const r = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reconcile", order }),
+      });
+      if (!r.ok) throw Error((await r.json()).error);
+      setRefresh((count) => count + 1);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  }
   const ticket = record?.ticket?.[0];
   const activity = [
     ...(record?.activity ?? []),
@@ -91,6 +147,94 @@ export function BookingRecord({
           </button>
         </p>
       ) : null}
+      {record?.total !== undefined && (
+        <p>
+          Total {money(record.total)} · Net received {money(received)}
+          {record.payment === "unpaid" &&
+            " · Outstanding " + money(Math.max(0, record.total - received))}
+        </p>
+      )}
+      {record?.gatewayOrders?.map((order) => (
+        <div className="record-row" key={order.order_id}>
+          <strong>{order.order_id}</strong>
+          <StatusPill value={order.state} />
+          {order.method && <small>{order.method}</small>}
+          {order.transaction_ref && <small>UTR {order.transaction_ref}</small>}
+          {order.review_reason && <small>{order.review_reason}</small>}
+          {["pending", "expired"].includes(order.state) && (
+            <button
+              className="text-link"
+              disabled={checking}
+              onClick={() => void checkGateway(order.order_id)}
+            >
+              Check gateway
+            </button>
+          )}
+        </div>
+      ))}
+      {record?.actualMethod && (
+        <p>
+          Payment method:{" "}
+          <StatusPill
+            value={
+              record.actualMethod === "upi" ? "Direct UPI" : record.actualMethod
+            }
+          />
+        </p>
+      )}
+      {record?.tracking && (
+        <div className="actions">
+          <button
+            className="button secondary"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(location.origin + record.tracking)
+                .catch(() => setError("Could not copy the tracking link."))
+            }
+          >
+            Copy private link
+          </button>
+          <a
+            className="button secondary"
+            href={
+              "https://wa.me/?text=" +
+              encodeURIComponent(location.origin + record.tracking)
+            }
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open WhatsApp composer
+          </a>
+        </div>
+      )}
+      {record?.deliveries?.map((item) => (
+        <p key={item.channel}>
+          {item.channel === "email" ? "Email" : "WhatsApp"} ·{" "}
+          <StatusPill
+            value={
+              record.deliveryCapabilities?.[item.channel] ||
+              item.state === "sent"
+                ? item.state
+                : "not configured"
+            }
+          />{" "}
+          · {item.attempts} attempts
+          {item.last_attempt_at &&
+            " · Last attempt " + ist(item.last_attempt_at) + " IST"}
+          {item.sent_at && " · Sent " + ist(item.sent_at) + " IST"}
+          {item.failure_reason && <small> · {item.failure_reason}</small>}
+          {item.channel === "email" &&
+            item.state === "failed" &&
+            record.deliveryCapabilities?.email && (
+              <button
+                className="text-link"
+                onClick={() => void retryDelivery()}
+              >
+                Retry email
+              </button>
+            )}
+        </p>
+      ))}
       {transaction && (
         <p>
           UPI transaction reference <strong>{transaction}</strong>
@@ -126,6 +270,15 @@ export function BookingRecord({
                 </button>
               )}
           </div>
+          {barcode && (
+            <a
+              className="button secondary"
+              download="escape-ticket.png"
+              href={barcode}
+            >
+              Download ticket barcode
+            </a>
+          )}
           {barcode && (
             <img
               src={barcode}

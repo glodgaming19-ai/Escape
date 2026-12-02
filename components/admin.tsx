@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { AdminDrawer } from "./admin-drawer";
+import { SystemHealth } from "./system-health";
+import { FrontDeskPayment } from "./front-desk-payment";
 import { BookingRecord } from "./booking-record";
 import { ArenaAudio } from "./arena-audio";
 import { StatusPill } from "./status-pill";
@@ -76,7 +78,8 @@ type Booking = {
   id: string;
   reference: string;
   name: string;
-  email: string;
+  email: string | null;
+  offline_method?: string | null;
   platform: string;
   plan_name: string;
   minutes: number;
@@ -264,6 +267,7 @@ const tabs = [
   ["Website Management", Image],
   ["Settings", Settings],
   ["Audit Logs", ClipboardList],
+  ["System Health", Activity],
 ] as const;
 const navigationGroups = [
   ["Overview", ["Overview", "Revenue and Analytics"]],
@@ -293,6 +297,7 @@ const navigationGroups = [
     ],
   ],
   ["System", ["Notifications", "Settings", "Audit Logs"]],
+  ["System Monitoring", ["System Health"]],
 ] as const;
 const tabIcons = new Map<string, (typeof tabs)[number][1]>(tabs);
 const navName: Record<string, string> = {
@@ -607,9 +612,9 @@ export function Dashboard({
   const byCustomerEmail = new Map<string, Booking[]>();
   if (tab === "Customers")
     for (const booking of bookings) {
-      const records = byCustomerEmail.get(booking.email);
+      const records = byCustomerEmail.get(booking.email ?? "");
       if (records) records.push(booking);
-      else byCustomerEmail.set(booking.email, [booking]);
+      else byCustomerEmail.set(booking.email ?? "", [booking]);
     }
   const today = dateIST(new Date().toISOString());
   const visible = bookings.filter(
@@ -623,7 +628,7 @@ export function Dashboard({
               (bookingScope === "closed") === closedStatuses.has(b.status))) &&
       (!query ||
         [b.name, b.reference, b.email, b.plan_name].some((v) =>
-          v.toLowerCase().includes(query.toLowerCase()),
+          v?.toLowerCase().includes(query.toLowerCase()),
         )) &&
       (!filter || b.status === filter) &&
       (!platform || b.platform === platform) &&
@@ -650,9 +655,6 @@ export function Dashboard({
     archivableStatuses.has(booking.status) &&
     booking.upi_state !== "submitted" &&
     !paymentRestricted.has(booking.id);
-  const gatewayLinked = new Set(
-    (data?.gateway ?? []).map((order) => order.booking_id),
-  );
   const canBulkCancel = (b: Booking) =>
     !compatible.includes("bookingArchive") &&
     !unavailable.includes("gateway") &&
@@ -661,11 +663,14 @@ export function Dashboard({
     b.payment === "unpaid" &&
     ["pending", "under review"].includes(b.status) &&
     b.upi_state !== "submitted" &&
-    !gatewayLinked.has(b.id) &&
-    !paymentRestricted.has(b.id);
+    !(data?.gateway ?? []).some(
+      (order) =>
+        order.booking_id === b.id &&
+        ["verified", "review"].includes(order.state),
+    ) &&
+    !(data?.payments ?? []).some((entry) => entry.booking_id === b.id);
   const selection = visible.filter((b) => selectedRows.includes(b.id));
-  const canCancelSelection =
-    selection.length > 0 && selection.every(canBulkCancel);
+  const canCancelSelection = selection.length > 0;
   const canArchiveSelection =
     selection.length > 0 &&
     selection.every((b) =>
@@ -1175,6 +1180,7 @@ export function Dashboard({
             </div>
           ) : (
             <>
+              {tab === "System Health" && <SystemHealth />}
               {tab === "Settings" && (
                 <PaymentGatewayStatus settings={data.paymentGateway} />
               )}
@@ -1347,10 +1353,41 @@ export function Dashboard({
                       <summary>Create a manual booking</summary>
                       <form
                         onSubmit={form(async (f) => {
+                          if (
+                            ["cash", "upi", "other", "complimentary"].includes(
+                              String(f.get("method")),
+                            ) &&
+                            !window.confirm(
+                              "Confirm the actual payment and create this booking?",
+                            )
+                          )
+                            return;
                           const r = await request({
                             action: "manual",
                             name: f.get("name"),
                             email: f.get("email"),
+                            phone:
+                              String(f.get("phone")).replace(/\s/g, "") || null,
+                            whatsapp:
+                              String(f.get("whatsapp")).replace(/\s/g, "") ||
+                              null,
+                            delivery: f.get("delivery"),
+                            method: f.get("method"),
+                            received: Math.round(
+                              Number(f.get("received")) * 100,
+                            ),
+                            minutes: f.get("minutes")
+                              ? Number(f.get("minutes"))
+                              : undefined,
+                            discount: Math.round(
+                              Number(f.get("discount")) * 100,
+                            ),
+                            extra: Math.round(Number(f.get("extra")) * 100),
+                            utr: f.get("utr"),
+                            instagram: f.get("instagram"),
+                            notes: f.get("notes"),
+                            internal: f.get("internal"),
+                            paymentNote: f.get("paymentNote"),
                             plan: f.get("plan"),
                             start: local(f.get("start")),
                             eligible: f.get("eligible") === "on",
@@ -1364,8 +1401,104 @@ export function Dashboard({
                         </label>
                         <label>
                           Email
-                          <input name="email" type="email" required />
+                          <input name="email" type="email" />
                         </label>
+                        <div className="custom-grid">
+                          <label>
+                            Mobile number
+                            <input name="phone" type="tel" placeholder="+91" />
+                          </label>
+                          <label>
+                            WhatsApp number, if different
+                            <input
+                              name="whatsapp"
+                              type="tel"
+                              placeholder="+91"
+                            />
+                          </label>
+                          <label>
+                            Instagram (optional)
+                            <input name="instagram" />
+                          </label>
+                          <label>
+                            Delivery
+                            <select name="delivery">
+                              <option value="in_person">In person</option>
+                              <option value="email">Email</option>
+                              <option value="whatsapp">WhatsApp</option>
+                              <option value="both">Both</option>
+                            </select>
+                          </label>
+                          <label>
+                            Payment
+                            <select name="method">
+                              <option value="later">Pay later</option>
+                              <option value="cash">Cash received</option>
+                              <option value="upi">UPI received</option>
+                              <option value="other">
+                                Other payment received
+                              </option>
+                              <option value="complimentary">
+                                Complimentary
+                              </option>
+                              <option value="famgateway">
+                                Open FamGateway checkout
+                              </option>
+                            </select>
+                          </label>
+                          <label>
+                            Amount received (₹)
+                            <input
+                              name="received"
+                              type="number"
+                              min="0"
+                              step=".01"
+                            />
+                          </label>
+                          <label>
+                            UPI reference (optional)
+                            <input name="utr" pattern="[0-9]{12}" />
+                          </label>
+                          <label>
+                            Custom duration (minutes)
+                            <input
+                              name="minutes"
+                              type="number"
+                              min="1"
+                              max="1440"
+                            />
+                          </label>
+                          <label>
+                            Discount (₹)
+                            <input
+                              name="discount"
+                              type="number"
+                              min="0"
+                              step=".01"
+                            />
+                          </label>
+                          <label>
+                            Additional charges (₹)
+                            <input
+                              name="extra"
+                              type="number"
+                              min="0"
+                              step=".01"
+                            />
+                          </label>
+                          <label>
+                            Customer notes
+                            <textarea name="notes" />
+                          </label>
+                          <label>
+                            Internal notes
+                            <textarea name="internal" />
+                          </label>
+                          <label>
+                            Payment note / complimentary reason
+                            <textarea name="paymentNote" />
+                          </label>
+                        </div>
                         <label>
                           Package
                           <select name="plan">
@@ -1728,7 +1861,35 @@ export function Dashboard({
                     <table>
                       <thead>
                         <tr>
-                          {tab === "Bookings" && <th scope="col">Select</th>}
+                          {tab === "Bookings" && (
+                            <th scope="col">
+                              <button
+                                type="button"
+                                className="text-link"
+                                onClick={() => {
+                                  const ids = pageRows
+                                    .filter(
+                                      (b) =>
+                                        canBulkCancel(b) ||
+                                        canArchive(b) ||
+                                        b.archived_at,
+                                    )
+                                    .map((b) => b.id);
+                                  setSelectedRows(
+                                    ids.every((id) => selectedRows.includes(id))
+                                      ? selectedRows.filter(
+                                          (id) => !ids.includes(id),
+                                        )
+                                      : [
+                                          ...new Set([...selectedRows, ...ids]),
+                                        ].slice(0, 50),
+                                  );
+                                }}
+                              >
+                                Select page
+                              </button>
+                            </th>
+                          )}
                           {[
                             "Reference",
                             "Customer",
@@ -1932,12 +2093,10 @@ export function Dashboard({
                   <div className="actions">
                     {[
                       ...(statusActions[current.status] ?? []),
-                      ...(current.payment === "unpaid" &&
-                      !current.payment_required
-                        ? ["received"]
-                        : current.payment === "received"
-                          ? ["refunded"]
-                          : []),
+                      ...(current.payment === "received" &&
+                      !current.offline_method
+                        ? ["refunded"]
+                        : []),
                     ]
                       .filter(
                         (s) =>
@@ -2155,6 +2314,20 @@ export function Dashboard({
                       Save Notes
                     </button>
                   </form>
+                  {((current.payment === "unpaid" &&
+                    ["pending", "under review"].includes(current.status)) ||
+                    (current.payment === "received" &&
+                      current.offline_method)) && (
+                    <FrontDeskPayment
+                      total={current.total}
+                      paid={current.payment === "received"}
+                      canReverse={
+                        Boolean(current.offline_method) &&
+                        !["started", "completed"].includes(current.status)
+                      }
+                      save={(value) => request({ ...value, id: current.id })}
+                    />
+                  )}
                   <BookingRecord
                     key={current.id}
                     id={current.id}

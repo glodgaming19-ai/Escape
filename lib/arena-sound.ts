@@ -5,7 +5,8 @@ export function soundEnabled() {
   try {
     return (
       typeof window !== "undefined" &&
-      localStorage.getItem("escape-sound") === "on"
+      localStorage.getItem("escape-sound") === "on" &&
+      localStorage.getItem("escape-master-mute") !== "on"
     );
   } catch {
     return false;
@@ -32,6 +33,16 @@ export function playArenaSound(
               : tone === "tap"
                 ? [392]
                 : [392, 330];
+        const peak =
+          0.1 *
+          Math.max(
+            0,
+            Math.min(
+              1,
+              Number(localStorage.getItem("escape-effects-volume") ?? 45) / 100,
+            ),
+          );
+        if (peak <= 0.001) return;
         frequencies.forEach((frequency, index) => {
           const oscillator = audio.createOscillator();
           const volume = audio.createGain();
@@ -39,7 +50,7 @@ export function playArenaSound(
           oscillator.type = "sine";
           oscillator.frequency.value = frequency;
           volume.gain.setValueAtTime(0.001, start);
-          volume.gain.exponentialRampToValueAtTime(0.05, start + 0.035);
+          volume.gain.exponentialRampToValueAtTime(peak, start + 0.035);
           volume.gain.exponentialRampToValueAtTime(0.001, start + 0.21);
           oscillator.connect(volume).connect(audio.destination);
           oscillator.start(start);

@@ -70,6 +70,24 @@ async function send(delivery: Delivery) {
   const link = config.origin + "/track#" + key;
   const email = delivery.channel === "email";
   if (!email && !/^\+91[6-9]\d{9}$/.test(delivery.phone ?? "")) return "failed";
+  let details = "";
+  if (email) {
+    const { data } = await db()
+      .from("bookings")
+      .select("plan_name,starts_at")
+      .eq("id", delivery.booking_id)
+      .maybeSingle();
+    if (data)
+      details =
+        data.plan_name +
+        " · " +
+        new Intl.DateTimeFormat("en-IN", {
+          dateStyle: "medium",
+          timeStyle: "short",
+          timeZone: "Asia/Kolkata",
+        }).format(new Date(data.starts_at)) +
+        " IST\n";
+  }
   try {
     const response = await fetch(
       email
@@ -98,6 +116,7 @@ async function send(delivery: Delivery) {
                   "Your booking " +
                   delivery.reference +
                   " is confirmed. Open your private ticket and download your invoice here.\n\n" +
+                  details +
                   link +
                   "\n\nKeep this link private.",
               }
@@ -154,6 +173,11 @@ export async function dispatchTicketDeliveries(bookingId?: string) {
         .from("ticket_deliveries")
         .update({
           state,
+          sent_at: state === "sent" ? new Date().toISOString() : null,
+          failure_reason:
+            state === "failed"
+              ? "The provider did not confirm acceptance or the recipient details were unavailable."
+              : null,
           claim_id: null,
           next_attempt_at: new Date(
             Date.now() + delivery.attempts * 120_000,

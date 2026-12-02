@@ -229,7 +229,6 @@ export function Booking({
   useEffect(() => {
     if (confirmed) {
       successHeading.current?.focus();
-      playArenaSound("success");
     }
   }, [confirmed]);
   const [customer, setCustomer] = useState({

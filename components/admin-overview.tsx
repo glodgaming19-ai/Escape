@@ -22,7 +22,7 @@ type Booking = {
   total: number;
   payment: string;
   minutes: number;
-  email: string;
+  email: string | null;
 };
 type Paid = { booking_id: string; amount: number; created_at: string };
 type Audit = { id: number; action: string; target: string; created_at: string };
@@ -215,7 +215,7 @@ export function AdminOverview({
     }, {}),
   ).sort((a, b) => b[1] - a[1]);
   const customerCount = filtered.reduce<Record<string, number>>((out, b) => {
-    out[b.email] = (out[b.email] || 0) + 1;
+    out[b.email ?? b.id] = (out[b.email ?? b.id] || 0) + 1;
     return out;
   }, {});
   const has = (...sources: string[]) =>

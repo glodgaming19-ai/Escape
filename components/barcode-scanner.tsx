@@ -21,8 +21,19 @@ const states: Record<string, string> = {
 const reasons = {
   too_early: "The scheduled start time has not arrived.",
   too_late: "The scheduled session has ended.",
+  outside_schedule: "The arena schedule restricts this check-in.",
+};
+const restrictions: Record<string, string> = {
+  outside_dates: "Today is outside the published operating dates.",
+  outside_hours: "This session extends outside normal operating hours.",
+  arena_closed: "The arena or platform is closed on the current schedule.",
 };
 type TicketResult = {
+  restriction?: string;
+  conflict?: string;
+  proposed_start?: string;
+  proposed_end?: string;
+
   state: string;
   reason?: keyof typeof reasons;
   reference?: string;
@@ -45,6 +56,78 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
   const overrideDialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [imageBusy, setImageBusy] = useState(false);
+  const inputFile = useRef<HTMLInputElement>(null);
+  useEffect(
+    () => () => {
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+    },
+    [imageUrl],
+  );
+  async function decodeImage(url: string) {
+    setError("");
+    setImageBusy(true);
+    setResult(undefined);
+    try {
+      const [{ BrowserMultiFormatReader }, { DecodeHintType, BarcodeFormat }] =
+        await Promise.all([import("@zxing/browser"), import("@zxing/library")]);
+      const hints = new Map<import("@zxing/library").DecodeHintType, unknown>([
+        [DecodeHintType.TRY_HARDER, true],
+        [
+          DecodeHintType.POSSIBLE_FORMATS,
+          [BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128],
+        ],
+      ]);
+      const scanner = new BrowserMultiFormatReader(hints);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      let token = "";
+      for (const factor of [1, 1.5, 0.7]) {
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(
+          factor,
+          2600 / Math.max(image.naturalWidth, image.naturalHeight),
+        );
+        const w = Math.max(1, Math.round(image.naturalWidth * scale)),
+          h = Math.max(1, Math.round(image.naturalHeight * scale));
+        canvas.width = w + 48;
+        canvas.height = h + 48;
+        const context = canvas.getContext("2d");
+        if (!context) break;
+        context.fillStyle = "white";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 24, 24, w, h);
+        try {
+          token = scanner.decodeFromCanvas(canvas).getText();
+          break;
+        } catch {}
+      }
+      if (!token) throw Error("Unreadable image");
+      setCode(token);
+      await check(token, false);
+    } catch {
+      setError(
+        "No readable ticket code was found. Crop around the barcode or QR and try again.",
+      );
+    } finally {
+      setImageBusy(false);
+    }
+  }
+  function chooseImage(file?: File) {
+    if (!file || busy || imageBusy) return;
+    if (
+      !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
+      file.size > 10_000_000
+    ) {
+      setError("Choose a PNG, JPEG or WebP image smaller than 10 MB.");
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setImageUrl(url);
+    void decodeImage(url);
+  }
   const video = useRef<HTMLVideoElement>(null);
   const controls = useRef<{ stop: () => void } | null>(null);
   useEffect(
@@ -144,6 +227,70 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
           <Camera size={17} /> {active ? "Stop Camera" : "Start Camera"}
         </button>
       </div>
+      <div
+        className="panel ticket-image-input"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          chooseImage(event.dataTransfer.files[0]);
+        }}
+        onPaste={(event) => {
+          const file = [...event.clipboardData.files].find((item) =>
+            item.type.startsWith("image/"),
+          );
+          if (file) {
+            event.preventDefault();
+            chooseImage(file);
+          }
+        }}
+      >
+        <label>
+          Upload barcode or QR image
+          <input
+            ref={inputFile}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(event) => chooseImage(event.target.files?.[0])}
+            disabled={imageBusy || busy}
+          />
+        </label>
+        <p>
+          Choose an image, drop one here, or paste a screenshot while the upload
+          field is focused.
+        </p>
+        {imageUrl && (
+          <img
+            src={imageUrl}
+            alt="Selected ticket image"
+            style={{ maxWidth: "100%", maxHeight: 200, objectFit: "contain" }}
+          />
+        )}
+        {imageBusy && <p role="status">Reading ticket image…</p>}
+        {imageUrl && (
+          <div className="actions">
+            <button
+              className="button secondary"
+              disabled={imageBusy || busy}
+              onClick={() => void decodeImage(imageUrl)}
+            >
+              Retry image
+            </button>
+            <button
+              className="button secondary"
+              disabled={imageBusy || busy}
+              onClick={() => {
+                setImageUrl("");
+                setError("");
+                setCode("");
+                setResult(undefined);
+                if (inputFile.current) inputFile.current.value = "";
+              }}
+            >
+              Clear image
+            </button>
+          </div>
+        )}
+      </div>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -190,6 +337,13 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
             {states[result.state] ?? "Unable to check the ticket."}
           </p>
           {result.reason && <p>{reasons[result.reason]}</p>}
+          {result.restriction && <p>{restrictions[result.restriction]}</p>}
+          {result.conflict && (
+            <p>
+              Conflicting reservation: {result.conflict}. Resolve it in Booking
+              Calendar before trying again.
+            </p>
+          )}
           {result.reference && (
             <p>
               {result.reference} · {result.name} · {result.plan} ·{" "}
@@ -230,6 +384,17 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
               }}
             >
               <h3>Check in outside the booking window?</h3>
+              <p>
+                {result.name} · {result.reference} ·{" "}
+                {duration(result.minutes ?? 0)}
+              </p>
+              {result.restriction && <p>{restrictions[result.restriction]}</p>}
+              {result.proposed_start && result.proposed_end && (
+                <p>
+                  Proposed session: {ist(result.proposed_start)} to{" "}
+                  {ist(result.proposed_end)} IST.
+                </p>
+              )}
               <p>{result.reason && reasons[result.reason]}</p>
               {result.starts_at && result.ends_at && (
                 <p>
@@ -269,7 +434,7 @@ export function BarcodeScanner({ activate }: { activate: () => void }) {
                   Keep schedule
                 </button>
                 <button className="button" disabled={reason.trim().length < 5}>
-                  Confirm check-in
+                  Confirm Override & Start Session
                 </button>
               </div>
             </form>

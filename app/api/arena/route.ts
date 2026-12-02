@@ -369,6 +369,8 @@ export async function POST(req: NextRequest) {
     const key = token.safeParse(body.key);
     if (!key.success) return fail("Use your private booking link.");
     const { data: b } = await tracked(key.data);
+    if (b?.payment === "received")
+      return out({ state: "verified", checkedAt: new Date().toISOString() });
     if (!b || b.payment_provider !== "famgateway")
       return fail("Payment order not found.", 404);
     const { data: g } = await client
@@ -547,8 +549,17 @@ export async function POST(req: NextRequest) {
           sum + (order.payable_amount ?? order.amount) - order.amount,
         0,
       );
+      const offline = await client
+        .from("bookings")
+        .select("offline_method")
+        .eq("id", data.id)
+        .maybeSingle();
       const pdf = await invoicePdf(
-        { ...data, upi_reference: reference?.upi_reference ?? null },
+        {
+          ...data,
+          offline_method: offline.data?.offline_method,
+          upi_reference: reference?.upi_reference ?? null,
+        },
         ticket,
         routingAdjustment,
       );

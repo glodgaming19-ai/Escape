@@ -2572,3 +2572,34 @@ progress {
   width: 100%;
   height: 100%;
 }
+.ticket-image-input {
+  margin-block: 12px;
+  border-style: dashed;
+}
+.ticket-image-input input {
+  max-width: 100%;
+}
+.scanner-override {
+  max-height: 90dvh;
+  overflow: auto;
+}
+.route-loading img {
+  animation: escape-loading-logo 1s ease-in-out infinite alternate;
+}
+@keyframes escape-loading-logo {
+  to {
+    filter: drop-shadow(0 0 10px #7fe8fa);
+    transform: scale(1.12);
+  }
+}
+.hero-copy > p,
+.hero-copy > .actions {
+  animation: card-arrive 0.55s 0.2s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-loading img,
+  .hero-copy > p,
+  .hero-copy > .actions {
+    animation: none;
+  }
+}

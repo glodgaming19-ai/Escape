@@ -105,3 +105,13 @@ Apply `20261202010000_admin_front_desk.sql` after `20261202000000_checkout_exper
 **Website Management → Business contact** updates the shared click-to-call number. The original package artwork and soundtrack are local assets. Music is off on a fresh page, loads after a deliberate playback action, and continues across client navigation. Its volume and effect preferences are saved on the device.
 
 No new deployment variables are required for this release. Existing Supabase, FamGateway and optional ticket delivery settings remain in use.
+
+## V3 front desk operations
+
+Run `20261202020000_front_desk_operations.sql` after the 12 existing migrations, then deploy. No new environment variables are required. Admin bulk cancellation accepts pending unpaid bookings with pending or expired gateway orders. Their reservations are released and provider orders remain on file, so a subsequent payment can be reconciled. Archive a cancelled unpaid booking after its linked order expires. Records with payment activity remain in the payment history.
+
+Use **Bookings → Create a manual booking** for pay-later, complimentary, cash, direct UPI, other offline payments, or a new FamGateway checkout. Use **Record offline payment** to record an actual transfer on an existing booking while its reservation is valid. An existing gateway QR stops being available to the customer, while the provider order remains available for authoritative reconciliation. A second payment goes to review. An offline reversal records a negative ledger entry and cancels the booking. It does not transfer money or remove the original entry.
+
+**System Monitoring → System Health** reads Postgres statistics and storage object metadata through an authenticated endpoint. Quotas, delivery confirmation and scheduler execution history are unavailable to this application. The storage breakdown covers objects with size metadata. PDF and barcode generation do not create files in Supabase Storage.
+
+Automatic email uses the existing Resend credentials and a verified sender. Automatic WhatsApp uses the existing Meta Business credentials and approved utility template. Confirm provider allowances and charges in the respective dashboards before enabling them. The WhatsApp composer opens a manual message; it is not a delivery receipt. The drawer can retry failed email jobs and copy a private link when its original token was derived with the configured signing key. Keep privately shared tracking links secure.

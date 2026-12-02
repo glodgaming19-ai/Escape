@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, CreditCard, RefreshCw, ShieldCheck } from "lucide-react";
 import { money } from "../lib/content";
+import { claimPaymentSilence } from "./arena-audio";
 import { playArenaSound } from "../lib/arena-sound";
 
 export type CheckoutDetails = {
@@ -46,6 +47,15 @@ export function CheckoutCard({
   useEffect(() => {
     callbacks.current = { check, complete };
   }, [check, complete]);
+  useEffect(() => {
+    if (details.mode === "gateway") return claimPaymentSilence();
+  }, [details.mode]);
+  const sounded = useRef(new Set<string>());
+  const cue = (state: string) => {
+    if (sounded.current.has(state)) return;
+    sounded.current.add(state);
+    playArenaSound(state === "verified" ? "success" : "attention");
+  };
   const [state, setState] = useState("pending");
   const [lastChecked, setLastChecked] = useState<string>();
   const [checking, setChecking] = useState(false);
@@ -70,6 +80,7 @@ export function CheckoutCard({
       setLastChecked(next.checkedAt ?? new Date().toISOString());
       if (next.state === "expired") {
         setState("expired");
+        cue("expired");
         if (manual)
           setMessage(
             "The payment window has closed. If money left your account, contact Escape with your booking reference.",
@@ -77,7 +88,7 @@ export function CheckoutCard({
       } else if (next.state !== "pending") {
         requests.terminal = true;
         setState(next.state);
-        playArenaSound(next.state === "verified" ? "success" : "attention");
+        cue(next.state);
         callbacks.current.complete?.(next.state);
       } else if (manual)
         setMessage(
@@ -134,6 +145,9 @@ export function CheckoutCard({
   const remaining = Math.max(0, Math.ceil((Date.parse(expires) - now) / 1000));
   const payable = details.payable ?? total;
   const expired = state === "expired" || (now > 0 && remaining === 0);
+  useEffect(() => {
+    if (expired && details.mode === "gateway") cue("expired");
+  }, [expired, details.mode]);
   return (
     <section className="checkout-card">
       <div className="checkout-head">

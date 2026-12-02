@@ -24,6 +24,7 @@ type InvoiceBooking = {
   total: number;
   payment: string;
   payment_provider: string;
+  offline_method?: string | null;
   upi_reference: string | null;
 };
 
@@ -47,9 +48,10 @@ export async function invoicePdf(
     pdf.embedFont(StandardFonts.HelveticaBold),
     readFile(join(process.cwd(), "public/escape-ticket-logo.png")),
   ]);
-  const [logo, barcode] = await Promise.all([
+  const [logo, barcode, qr] = await Promise.all([
     pdf.embedPng(logoFile),
     pdf.embedPng(await barcodePng(ticket.code)),
+    pdf.embedPng(await ticketQR(ticket.code)),
   ]);
   const ink = rgb(0.055, 0.07, 0.14);
   const muted = rgb(0.31, 0.37, 0.47);
@@ -134,13 +136,19 @@ export async function invoicePdf(
   );
   field(
     "PAYMENT METHOD",
-    booking.total === 0
-      ? "Complimentary"
-      : booking.payment_provider === "famgateway"
-        ? "UPI via FamGateway"
-        : booking.upi_reference
-          ? "UPI verified by Escape"
-          : "Recorded by Escape",
+    booking.offline_method === "cash"
+      ? "Cash"
+      : booking.offline_method === "upi"
+        ? "Direct UPI"
+        : booking.offline_method === "other"
+          ? "Offline payment"
+          : booking.total === 0
+            ? "Complimentary"
+            : booking.payment_provider === "famgateway"
+              ? "UPI via FamGateway"
+              : booking.upi_reference
+                ? "UPI verified by Escape"
+                : "Recorded by Escape",
     43,
     453,
   );
@@ -218,6 +226,7 @@ export async function invoicePdf(
     10,
     muted,
   );
+  page.drawImage(qr, { x: 463, y: 38, width: 86, height: 86 });
   text("Escape Gaming Arena  /  Pune, India", 43, 48, 10, muted);
   return pdf.save();
 }
