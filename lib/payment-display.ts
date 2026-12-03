@@ -1,3 +1,9 @@
+export function paymentStatus(booking: { total: number; payment: string }) {
+  return booking.payment === "received" && booking.total === 0
+    ? "no payment required"
+    : booking.payment;
+}
+
 export function paymentMethod(booking: {
   total: number;
   payment_provider?: string;

@@ -1,5 +1,11 @@
 "use client";
 
+import { Monitor, RefreshCw, Send, Settings, Smartphone } from "lucide-react";
+import {
+  emailPreview,
+  emailPreviews,
+  type EmailPreview,
+} from "../lib/email-preview";
 import { useEffect, useState } from "react";
 import { ist } from "../lib/content";
 
@@ -41,6 +47,10 @@ export function DeliverySettings() {
   const [error, setError] = useState("");
   const [results, setResults] = useState<Partial<Record<Channel, Result>>>({});
   const [busy, setBusy] = useState(false);
+  const [template, setTemplate] = useState<EmailPreview>("confirmation");
+  const [mobile, setMobile] = useState(false);
+  const [plain, setPlain] = useState(false);
+  const preview = emailPreview(template);
   async function load() {
     try {
       const response = await fetch("/api/admin?operations", {
@@ -82,6 +92,78 @@ export function DeliverySettings() {
   return (
     <section className="panel stack">
       <h2>Customer Notification and Delivery</h2>
+      <section className="panel stack delivery-email-preview">
+        <div>
+          <h3>Transactional email preview</h3>
+          <p>Sample data only. Opening a preview does not send an email.</p>
+        </div>
+        <div className="actions">
+          <label>
+            Template{" "}
+            <select
+              value={template}
+              onChange={(event) =>
+                setTemplate(event.target.value as EmailPreview)
+              }
+            >
+              {Object.entries(emailPreviews).map(([id, title]) => (
+                <option value={id} key={id}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="button secondary"
+            aria-pressed={!mobile && !plain}
+            onClick={() => {
+              setPlain(false);
+              setMobile(false);
+            }}
+          >
+            <Monitor size={17} /> Desktop
+          </button>
+          <button
+            type="button"
+            className="button secondary"
+            aria-pressed={mobile && !plain}
+            onClick={() => {
+              setPlain(false);
+              setMobile(true);
+            }}
+          >
+            <Smartphone size={17} /> Mobile
+          </button>
+          <button
+            type="button"
+            className="button outline"
+            aria-pressed={plain}
+            onClick={() => setPlain(true)}
+          >
+            Plain text
+          </button>
+        </div>
+        <p>
+          <strong>Subject</strong> {preview.subject}
+        </p>
+        {plain ? (
+          <pre className="email-plain-preview">{preview.text}</pre>
+        ) : (
+          <iframe
+            className={"email-preview-frame" + (mobile ? " mobile" : "")}
+            title={emailPreviews[template] + " sample"}
+            sandbox=""
+            referrerPolicy="no-referrer"
+            srcDoc={preview.html
+              .replace("<head>", '<head><base target="_blank">')
+              .replace(
+                "https://escape.glodcore.in/escape-ticket-logo.png",
+                "/escape-ticket-logo.png",
+              )}
+          />
+        )}
+      </section>
       {error && (
         <p className="error" role="alert">
           {error}
@@ -126,7 +208,7 @@ export function DeliverySettings() {
                     disabled={busy}
                     onClick={() => void check(channel)}
                   >
-                    Check {name} Configuration
+                    <Settings size={17} /> Check {name} Configuration
                   </button>
                   {config && (
                     <p role="status">
@@ -171,7 +253,7 @@ export function DeliverySettings() {
                       className="button"
                       disabled={busy || !data.delivery[channel]}
                     >
-                      Send Test {name}
+                      <Send size={17} /> Send Test {name}
                       {channel === "whatsapp" ? " Message" : ""}
                     </button>
                   </form>
@@ -188,7 +270,7 @@ export function DeliverySettings() {
                 disabled={busy}
                 onClick={() => void load()}
               >
-                Refresh Diagnostics
+                <RefreshCw size={17} /> Refresh Diagnostics
               </button>
             </div>
             {!data.available && (

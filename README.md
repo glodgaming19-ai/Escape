@@ -201,3 +201,7 @@ allow up to five attempts before a new code is needed. Verified sessions expire
 after 30 minutes. Staff handle delivery and booking-change requests through the
 existing support workflow. Mobile OTP is not configured by this release. The
 existing private tracking links still work without the new email settings.
+
+The existing Resend settings are used for branded HTML and plain-text mail.
+The administrator delivery panel previews sample templates without sending.
+See [Email branding and BIMI](docs/email-branding.md) for sender-avatar requirements.

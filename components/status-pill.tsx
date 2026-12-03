@@ -50,6 +50,7 @@ const tones: Record<string, string> = {
 };
 const labels: Record<string, string> = {
   received: "Paid",
+  "no payment required": "No payment required",
   started: "Active session",
   outside_window: "Outside time window",
   wrong_time: "Outside time window",

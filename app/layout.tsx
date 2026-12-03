@@ -4,6 +4,7 @@ import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/space-grotesk/wght.css";
 import "./style.css";
 import "./premium.css";
+import "./brand.css";
 function metadataOrigin() {
   try {
     const site = new URL(process.env.SITE_URL ?? "");

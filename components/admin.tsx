@@ -1,4 +1,5 @@
 "use client";
+import { paymentStatus } from "../lib/payment-display";
 import type { Offer, Slideshow } from "../lib/slideshow";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -27,6 +28,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Pencil,
+  Search,
   Settings,
   Users,
   Wallet,
@@ -448,6 +451,17 @@ export function Dashboard({
     [upload, setUpload] = useState("");
   const [folded, setFolded] = useState<string[]>([]);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [mobileViewport, setMobileViewport] = useState(false);
+  useEffect(() => {
+    const media = matchMedia("(max-width: 760px)");
+    const check = () => {
+      setMobileViewport(media.matches);
+      if (!media.matches) setMobileMenu(false);
+    };
+    check();
+    media.addEventListener("change", check);
+    return () => media.removeEventListener("change", check);
+  }, []);
   useEffect(() => {
     try {
       collapse(localStorage.getItem("escape-admin-compact") === "true");
@@ -560,6 +574,14 @@ export function Dashboard({
       void handler(new FormData(e.currentTarget));
     };
   }
+  const WorkspaceIcon = tabIcons.get(tab) ?? Menu;
+  const workspaceDescription: Record<string, string> = {
+    Overview: "Review today’s reservations, sessions and revenue.",
+    Bookings: "Find reservations and manage their booking and payment records.",
+    "Offers and Banners": "Manage the offers customers see across the website.",
+    Settings: "Manage arena settings and customer delivery.",
+    "System Health": "Inspect the services that keep bookings and payments running.",
+  };
   if (!signedIn)
     return (
       <main className="admin-login">
@@ -1089,6 +1111,7 @@ export function Dashboard({
             className="icon"
             aria-label="Toggle navigation"
             aria-controls="admin-navigation"
+            aria-expanded={mobileViewport ? mobileMenu : !collapsed}
             onClick={toggleNavigation}
           >
             <Menu />
@@ -1115,18 +1138,14 @@ export function Dashboard({
           </button>
         </div>
         <div className="admin-content">
-          <header
-            className="ops-workspace-title"
-            data-motion="workspace"
-            key={tab}
-          >
-            <span>
-              {navigationGroups.find(([, items]) =>
-                items.some((item) => item === tab),
-              )?.[0] ?? "Arena operations"}
-            </span>
-            <h1>{navName[tab] || tab}</h1>
-          </header>
+          <div className="ops-workspace-title" data-motion="workspace" key={tab}>
+            <div className="ops-title-icon" aria-hidden="true"><WorkspaceIcon size={23} /></div>
+            <div className="ops-title-volume">
+              <span>{navigationGroups.find(([, items]) => items.some((item) => item === tab))?.[0] ?? "Arena operations"}</span>
+              <h1>{navName[tab] || tab}</h1>
+              {workspaceDescription[tab] && <p>{workspaceDescription[tab]}</p>}
+            </div>
+          </div>
           {shareLink && (
             <div className="panel">
               <label>
@@ -1674,12 +1693,14 @@ export function Dashboard({
                     </div>
                   )}
                   <div className="filters">
+                    <div className="admin-search"><Search size={17} aria-hidden="true" />
                     <input
                       placeholder="Search bookings"
                       aria-label="Search bookings"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
+                    </div>
                     <input
                       aria-label="Filter by date"
                       type="date"
@@ -1904,7 +1925,7 @@ export function Dashboard({
                                 />
                               </td>
                               <td>
-                                <StatusPill value={b.payment} />
+                                <StatusPill value={paymentStatus(b)} />
                               </td>
                               <td>
                                 <button
@@ -1977,7 +1998,7 @@ export function Dashboard({
                             : current.status
                       }
                     />
-                    <StatusPill value={current.payment} />
+                    <StatusPill value={paymentStatus(current)} />
                     <strong>{money(current.total)}</strong>
                   </div>
                   {err && (
@@ -2414,7 +2435,7 @@ export function Dashboard({
                           className="text-link"
                           onClick={() => setPlan(p)}
                         >
-                          Edit
+                          <Pencil size={15} /> Edit
                         </button>
                       </article>
                     ))}
@@ -2659,7 +2680,7 @@ export function Dashboard({
                           className="text-link"
                           onClick={() => setExpense(e)}
                         >
-                          Edit
+                          <Pencil size={15} /> Edit
                         </button>
                       </article>
                     ))}

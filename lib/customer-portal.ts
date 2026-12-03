@@ -1,3 +1,4 @@
+import { emailOrigin, verificationEmail } from "./email-templates";
 import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { db } from "./db";
@@ -47,11 +48,7 @@ export async function sendVerificationEmail(address: string, code: string) {
     body: JSON.stringify({
       from: portalSender(),
       to: [address],
-      subject: "Your Escape booking access code",
-      text:
-        "Your Escape booking access code is " +
-        code +
-        ". It expires in 10 minutes and can be used once. If you did not request this code, you can ignore this email.",
+      ...verificationEmail(emailOrigin(process.env.SITE_URL), code),
     }),
     signal: AbortSignal.timeout(6000),
   });

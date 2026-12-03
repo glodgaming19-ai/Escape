@@ -5,7 +5,7 @@ import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { duration, ist, settings } from "./content";
 import { barcodePng } from "./ticket-barcode";
-import { paymentMethod } from "./payment-display";
+import { summarizePayment, type PaymentRecord } from "./booking-finance";
 
 export type Ticket = {
   invoice_number: string;
@@ -28,6 +28,7 @@ export type DocumentBooking = {
   total: number;
   base_price?: number;
   discount?: number;
+  coupon_id?: string | null;
   additional_charges?: number;
   payment: string;
   payment_provider: string;
@@ -170,10 +171,11 @@ export function admissionAvailable(
 export async function invoicePdf(
   booking: DocumentBooking,
   ticket: Ticket,
-  routingAdjustment = 0,
+  ledger: PaymentRecord[] = [],
   business: { contactPhone: string; location: string } = settings,
 ) {
   const { doc, page, text, mark } = await paper();
+  const payment = summarizePayment(booking, ledger);
   doc.setTitle("Escape Gaming Arena receipt " + ticket.invoice_number);
   const rectangle = (
     x: number,
@@ -222,9 +224,11 @@ export async function invoicePdf(
   text(
     booking.payment === "refunded"
       ? "Refund recorded"
-      : booking.total === 0
-        ? "No payment required"
-        : "Paid",
+      : booking.payment === "unpaid"
+        ? "Payment pending"
+        : booking.total === 0
+          ? "No payment required"
+          : "Payment recorded",
     320,
     649,
     11,
@@ -244,49 +248,89 @@ export async function invoicePdf(
   textLabel(rental ? "EXPECTED RETURN (IST)" : "SESSION END (IST)", 320, 563);
   text(ist(booking.starts_at), 44, 545, 11);
   text(ist(booking.ends_at), 320, 545, 11);
-  text(duration(booking.minutes), 44, 526, 10, { color: slate });
+  text(
+    booking.platform.toUpperCase() + " · " + duration(booking.minutes),
+    44,
+    526,
+    10,
+    { color: slate },
+  );
   rectangle(44, 478, 507, 30);
   textLabel("DESCRIPTION", 56, 489);
   text("AMOUNT", 539, 489, 9, { right: true, bold: true, color: slate });
-  const price = booking.base_price ?? booking.total;
   const items: [string, number][] = [
-    ["Package price", price],
-    ["Discount", -(booking.discount ?? 0)],
+    ...(booking.base_price == null
+      ? []
+      : [["Package price", booking.base_price] as [string, number]]),
+    [
+      booking.coupon_id ? "Discount · " + booking.coupon_id : "Discount",
+      -(booking.discount ?? 0),
+    ],
     ["Additional charges", booking.additional_charges ?? 0],
-    ...(routingAdjustment
-      ? [["UPI routing adjustment", routingAdjustment] as [string, number]]
-      : []),
+    ["Booking total", booking.total],
   ];
+  if (payment.routingAdjustment)
+    items.push(["UPI routing adjustment", payment.routingAdjustment]);
   items.forEach(([label, value], i) => {
-    const y = 456 - i * 25;
-    text(label, 56, y, 11);
-    text(rupees(value), 539, y, 11, { right: true });
-    rule(y - 10);
+    const y = 456 - i * 21;
+    text(label, 56, y, 10, { width: 325, bold: label === "Booking total" });
+    text(rupees(value), 539, y, 10, { right: true });
+    rule(y - 8);
   });
-  const totalY = 441 - items.length * 25;
-  rectangle(44, totalY - 12, 507, 34);
+  const totalY = 445 - items.length * 21;
+  rectangle(44, totalY - 10, 507, 30);
   text(
-    booking.payment === "refunded"
-      ? "Original charged amount"
-      : booking.total === 0
-        ? "Final amount"
-        : "Amount paid",
+    booking.total === 0 ? "Final amount" : "Amount received",
     56,
     totalY,
     11,
     { bold: true },
   );
-  text(rupees(booking.total + routingAdjustment), 539, totalY, 16, {
-    bold: true,
-    right: true,
-    color: cyan,
-  });
-  textLabel("PAYMENT METHOD", 44, totalY - 48);
-  text(paymentMethod(booking), 44, totalY - 68, 11, { bold: true });
-  if (booking.upi_reference) {
-    textLabel("TRANSACTION REFERENCE", 320, totalY - 48);
-    text(booking.upi_reference, 320, totalY - 68, 11, { bold: true });
+  text(
+    payment.received === null ? "Not recorded" : rupees(payment.received),
+    539,
+    totalY,
+    15,
+    {
+      bold: true,
+      right: true,
+      color: cyan,
+    },
+  );
+  let row = totalY - 28;
+  if (booking.payment === "refunded" || payment.refund > 0) {
+    text("Refund recorded", 56, row, 10, { bold: true });
+    text(
+      payment.refund > 0 ? rupees(payment.refund) : "Amount not recorded",
+      539,
+      row,
+      10,
+      { right: true },
+    );
+    row -= 20;
   }
+  if (payment.outstanding !== null && payment.outstanding > 0) {
+    text("Outstanding balance", 56, row, 10, { bold: true });
+    text(rupees(payment.outstanding), 539, row, 10, { right: true });
+    row -= 20;
+  }
+  textLabel("PAYMENT METHOD", 44, row - 4);
+  text(payment.method ?? "Not recorded", 44, row - 22, 11, {
+    bold: true,
+    width: 250,
+  });
+  if (payment.reference) {
+    textLabel("TRANSACTION REFERENCE", 320, row - 4);
+    text(payment.reference, 320, row - 22, 10, { bold: true, width: 230 });
+  }
+  if (payment.confirmedAt)
+    text(
+      "Payment recorded " + ist(payment.confirmedAt) + " IST",
+      44,
+      row - 40,
+      9,
+      { color: slate },
+    );
   rule(139);
   textLabel("ESCAPE GAMING ARENA", 44, 118);
   text(business.location, 44, 101, 10, { color: slate });

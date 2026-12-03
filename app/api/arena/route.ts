@@ -1,3 +1,5 @@
+import { summarizePayment } from "../../../lib/booking-finance";
+import { receiptLedger } from "../../../lib/receipt-data";
 import { readAvailability } from "../../../lib/availability-read";
 import { customerSession } from "../../../lib/customer-portal";
 import { promoError } from "../../../lib/booking-promo";
@@ -723,27 +725,13 @@ export async function POST(req: NextRequest) {
       }
       const { data: contact } = await client
         .from("bookings")
-        .select("email,phone,upi_reference")
+        .select("email,phone,upi_reference,coupon_id")
         .eq("id", data.id)
         .single();
-      const { data: orders, error: orderError } = await client
-        .from("gateway_orders")
-        .select("amount,payable_amount")
-        .eq("booking_id", data.id)
-        .eq("state", "verified");
-      if (orderError) return fail("Could not load the invoice payments.", 503);
-      const routingAdjustment = (orders ?? []).reduce(
-        (sum, order) =>
-          sum + (order.payable_amount ?? order.amount) - order.amount,
-        0,
-      );
+      const ledger = await receiptLedger(client, data.id);
+      if (ledger.error) return fail("Could not load the invoice payments.", 503);
       const { settings } = await content();
-      const pdf = await invoicePdf(
-        { ...data, ...contact },
-        ticket,
-        routingAdjustment,
-        settings,
-      );
+      const pdf = await invoicePdf({ ...data, ...contact }, ticket, ledger.data ?? [], settings);
       return new Response(new Uint8Array(pdf).buffer, {
         headers: {
           "Content-Type": "application/pdf",
@@ -802,8 +790,13 @@ export async function POST(req: NextRequest) {
                   (channel === "email" ||
                     Date.parse(row.next_attempt_at) > Date.now()))))),
       );
+    const { payment } = data;
+    const finance = body.booking !== undefined && ["received", "refunded"].includes(payment)
+      ? await receiptLedger(client, data.id) : null;
     return out({
-      booking: data,
+      booking: finance?.data
+        ? { ...data, paid_amount: summarizePayment(data, finance.data).received }
+        : data,
       ticket: ticket
         ? {
             invoice: ticket.invoice_number,

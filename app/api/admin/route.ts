@@ -1,3 +1,4 @@
+import { receiptLedger } from "../../../lib/receipt-data";
 import { readAvailability } from "../../../lib/availability-read";
 import { contactRequired } from "../../../lib/booking-promo";
 import { availabilityMessage } from "../../../lib/availability";
@@ -438,25 +439,19 @@ export async function GET(req: NextRequest) {
           expires: ticket.expires_at,
         });
       }
-      const orders = await client
-        .from("gateway_orders")
-        .select("amount,payable_amount")
-        .eq("booking_id", id)
-        .eq("state", "verified");
-      if (orders.error) {
-        logAdminRead("invoice payments", orders.error.code);
+      const [ledger, promo] = await Promise.all([
+        receiptLedger(client, id),
+        client.from("bookings").select("coupon_id").eq("id", id).maybeSingle(),
+      ]);
+      if (ledger.error) {
+        logAdminRead("invoice payments", ledger.error.code);
         return fail("Invoice payments are temporarily unavailable.", 503);
       }
-      const adjustment = (orders.data ?? []).reduce(
-        (sum, order) =>
-          sum + (order.payable_amount ?? order.amount) - order.amount,
-        0,
-      );
       const business = (await content()).settings;
       const pdf = await invoicePdf(
-        { ...booking, offline_method: actualMethod },
+        { ...booking, offline_method: actualMethod, coupon_id: promo.data?.coupon_id },
         ticket,
-        adjustment,
+        ledger.data ?? [],
         business,
       );
       return new Response(new Uint8Array(pdf).buffer, {

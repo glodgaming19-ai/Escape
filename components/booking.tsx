@@ -3,8 +3,8 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { SlotSearch } from "./slot-search";
 import { BookingConfirmation, BookingSchedule } from "./booking-confirmation";
-import { passArtwork } from "../lib/payment-display";
-import { TriangleAlert } from "lucide-react";
+import { passArtwork, paymentStatus } from "../lib/payment-display";
+import { FileDown, QrCode, ScanBarcode, Ticket, TriangleAlert } from "lucide-react";
 import {
   availabilityMessage,
   calendarStatus,
@@ -379,7 +379,7 @@ function Summary({ b }: { b: Receipt }) {
         <>
           <dt>Payment</dt>
           <dd>
-            <StatusPill value={b.payment} />
+            <StatusPill value={paymentStatus(b)} />
           </dd>
         </>
       )}
@@ -1391,6 +1391,17 @@ export function Tracking() {
   const lastSnapshot = useRef("");
   const active = useRef("");
   const [snapshotState, setSnapshotState] = useState<string>();
+  const accessedDocument = useRef("");
+  useEffect(() => {
+    if (!result?.ticket || !activeKey || accessedDocument.current === activeKey) return;
+    const target = new URLSearchParams(window.location.search).get("view");
+    const node = target === "invoice" ? document.getElementById("private-invoice-action")
+      : target === "ticket" ? document.getElementById("private-ticket-heading") : null;
+    if (!node) return;
+    accessedDocument.current = activeKey;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }, [result?.ticket, activeKey]);
   useBookingSync(
     activeKey,
     async (snapshot, signal) => {
@@ -1547,7 +1558,7 @@ export function Tracking() {
               </div>
               <div className="ticket-description">
                 <span className="eyebrow">ESCAPE GAMING ARENA</span>
-                <h3>
+                <h3 id="private-ticket-heading" tabIndex={-1}>
                   {result.booking.booking_mode === "rental"
                     ? "Take-Home PS5 Pickup Ticket"
                     : "Digital Gaming Ticket"}
@@ -1581,14 +1592,15 @@ export function Tracking() {
                         ).catch((e) => setError(e.message))
                       }
                     >
-                      Download Gaming Ticket
+                      <Ticket size={17} /> Download Gaming Ticket
                     </button>
                   )}
                   <button
                     className="button secondary"
+                    id="private-invoice-action"
                     onClick={() => void downloadInvoice()}
                   >
-                    Download PDF Invoice
+                    <FileDown size={17} /> Download PDF Invoice
                   </button>
                   {result.ticket.qr && (
                     <a
@@ -1596,7 +1608,7 @@ export function Tracking() {
                       download={result.booking.reference + "-ticket.png"}
                       href={result.ticket.qr}
                     >
-                      Save Ticket QR
+                      <QrCode size={17} /> Save Ticket QR
                     </a>
                   )}
                 </div>
@@ -1625,7 +1637,7 @@ export function Tracking() {
                       download={result.booking.reference + "-barcode.png"}
                       href={result.ticket.barcode}
                     >
-                      Save full-size barcode
+                      <ScanBarcode size={17} /> Save full-size barcode
                     </a>
                   </>
                 )}

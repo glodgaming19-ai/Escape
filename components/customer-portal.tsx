@@ -2,9 +2,24 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarDays, ShieldCheck } from "lucide-react";
+import Image from "next/image";
+import {
+  ArrowRight,
+  CalendarPlus,
+  Clock3,
+  FileDown,
+  MessageCircle,
+  QrCode,
+  RotateCcw,
+  ScanBarcode,
+  Search,
+  Send,
+  ShieldCheck,
+  Ticket,
+  X,
+} from "lucide-react";
 import { duration, ist, money } from "../lib/content";
-import { passArtwork } from "../lib/payment-display";
+import { passArtwork, paymentStatus } from "../lib/payment-display";
 import { rentalStatus } from "../lib/availability";
 import { CheckoutCard, type CheckoutDetails } from "./checkout-card";
 import { StatusPill } from "./status-pill";
@@ -19,7 +34,8 @@ type Booking = {
   starts_at: string;
   ends_at: string;
   total: number;
-  paid_amount?: number;
+  paid_amount?: number | null;
+  name?: string;
   minutes: number;
   status: string;
   payment: string;
@@ -30,7 +46,12 @@ type Booking = {
 type Detail = {
   booking: Booking;
   checkout: CheckoutDetails | null;
-  ticket: { state: string; qr: string | null; barcode: string | null } | null;
+  ticket: {
+    state: string;
+    expires: string;
+    qr: string | null;
+    barcode: string | null;
+  } | null;
   gatewayState?: string;
 };
 type Account = {
@@ -78,6 +99,41 @@ const matches = (b: Booking, filter: (typeof filters)[number], now: number) => {
   }
 };
 
+const shortDate = new Intl.DateTimeFormat("en-IN", {
+  dateStyle: "medium",
+  timeZone: "Asia/Kolkata",
+});
+const shortTime = new Intl.DateTimeFormat("en-IN", {
+  timeStyle: "short",
+  timeZone: "Asia/Kolkata",
+});
+function schedule(booking: Booking) {
+  const start = new Date(booking.starts_at);
+  const end = new Date(booking.ends_at);
+  const sameDay = shortDate.format(start) === shortDate.format(end);
+  return booking.booking_mode === "rental"
+    ? "Pickup " +
+        ist(booking.starts_at) +
+        " · Return " +
+        ist(booking.ends_at) +
+        " IST"
+    : shortDate.format(start) +
+        " · " +
+        shortTime.format(start) +
+        "–" +
+        (sameDay ? shortTime.format(end) : ist(booking.ends_at)) +
+        " IST";
+}
+function reveal(element: HTMLElement, focus: HTMLElement) {
+  focus.focus({ preventScroll: true });
+  element.scrollIntoView({
+    block: "start",
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "instant"
+      : "smooth",
+  });
+}
+
 async function json<T>(response: Response): Promise<T> {
   const data = await response.json();
   if (!response.ok)
@@ -118,9 +174,48 @@ export function CustomerPortal() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const detailRequest = useRef<AbortController | null>(null);
   const generation = useRef(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const workspace = useRef<HTMLElement>(null);
+  const origin = useRef<HTMLElement | null>(null);
+  const scrollTo = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (
+      !detail ||
+      detail.booking.id !== scrollTo.current ||
+      !workspace.current ||
+      !heading.current
+    )
+      return;
+    scrollTo.current = null;
+    reveal(workspace.current, heading.current);
+  }, [detail]);
+
+  function closeBooking() {
+    detailRequest.current?.abort();
+    scrollTo.current = null;
+    setSelected("");
+    setDetail(undefined);
+    setLoadingDetail(false);
+    const target = origin.current;
+    origin.current = null;
+    if (target?.isConnected)
+      requestAnimationFrame(() => {
+        if (!target.isConnected) return;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({
+          block: "center",
+          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? "instant"
+            : "smooth",
+        });
+      });
+  }
 
   function clearPrivate() {
     generation.current++;
+    origin.current = null;
+    scrollTo.current = null;
     detailRequest.current?.abort();
     setAccount(
       (previous) =>
@@ -235,7 +330,11 @@ export function CustomerPortal() {
     }
     return response;
   }
-  async function openBooking(id: string) {
+  async function openBooking(id: string, from?: HTMLElement) {
+    if (from) {
+      origin.current = from;
+      scrollTo.current = id;
+    }
     detailRequest.current?.abort();
     const controller = new AbortController();
     detailRequest.current = controller;
@@ -444,7 +543,9 @@ export function CustomerPortal() {
               </div>
               <button
                 className="button secondary"
-                onClick={() => void openBooking(next.id)}
+                onClick={(event) =>
+                  void openBooking(next.id, event.currentTarget)
+                }
               >
                 Open next booking
               </button>
@@ -483,31 +584,121 @@ export function CustomerPortal() {
             </div>
           )}
           {detail && selected === detail.booking.id && (
-            <div className="panel stack customer-detail">
-              <div className="section-row">
-                <div>
-                  <h3>{detail.booking.plan_name}</h3>
-                  <p>{detail.booking.reference}</p>
-                </div>
-                <button
-                  className="button secondary"
-                  onClick={() => {
-                    setSelected("");
-                    setDetail(undefined);
-                  }}
-                >
-                  Close details
+            <section
+              className="panel customer-detail"
+              key={detail.booking.id}
+              ref={workspace}
+              id="customer-detail"
+              aria-labelledby="customer-detail-title"
+            >
+              <div className="customer-detail-head">
+                <span className="eyebrow">Booking details</span>
+                <button className="button secondary" onClick={closeBooking}>
+                  <X size={16} /> Close details
                 </button>
               </div>
-              <p>
-                {detail.booking.booking_mode === "rental" ? "Pickup " : ""}
-                {ist(detail.booking.starts_at)} → {ist(detail.booking.ends_at)}{" "}
-                IST
-              </p>
-              <div className="actions">
-                <StatusPill value={detail.booking.status} />
-                <StatusPill value={detail.booking.payment} />
-                <strong>{money(detail.booking.total)}</strong>
+              <div className="customer-detail-workspace">
+                <div className="customer-detail-info">
+                  <Image
+                    src={passArtwork(
+                      detail.booking.plan_id,
+                      detail.booking.platform,
+                    )}
+                    alt=""
+                    width={640}
+                    height={360}
+                    sizes="(max-width: 600px) 85vw, 520px"
+                    className="customer-detail-art"
+                  />
+                  <div>
+                    <h3 ref={heading} id="customer-detail-title" tabIndex={-1}>
+                      {detail.booking.plan_name}
+                    </h3>
+                    <p className="customer-reference">
+                      {detail.booking.reference}
+                    </p>
+                    {detail.booking.name && (
+                      <p>
+                        Booked for <strong>{detail.booking.name}</strong>
+                      </p>
+                    )}
+                  </div>
+                  <p className="customer-schedule">
+                    <Clock3 size={16} /> {schedule(detail.booking)}
+                  </p>
+                  <p>
+                    {detail.booking.platform.toUpperCase()} ·{" "}
+                    {duration(detail.booking.minutes)}
+                  </p>
+                  <div className="actions">
+                    <StatusPill value={detail.booking.status} />
+                    <StatusPill value={paymentStatus(detail.booking)} />
+                  </div>
+                  <div className="customer-amount">
+                    <small>
+                      {detail.booking.paid_amount != null
+                        ? "Amount received"
+                        : "Booking total"}
+                    </small>
+                    <strong>
+                      {money(
+                        detail.booking.paid_amount ?? detail.booking.total,
+                      )}
+                    </strong>
+                  </div>
+                </div>
+                <aside
+                  className="customer-admission"
+                  aria-label="Gaming ticket"
+                >
+                  <h4>
+                    <Ticket size={18} /> Digital gaming ticket
+                  </h4>
+                  {detail.ticket?.qr ? (
+                    <>
+                      <div className="admission-qr">
+                        <img
+                          src={detail.ticket.qr}
+                          width={180}
+                          height={180}
+                          alt="Private gaming ticket QR code"
+                        />
+                      </div>
+                      <p>
+                        Show this QR to Escape staff at{" "}
+                        {detail.booking.booking_mode === "rental"
+                          ? "pickup"
+                          : "check-in"}
+                        . Keep it private.
+                      </p>
+                    </>
+                  ) : (
+                    <p>
+                      {detail.ticket
+                        ? "This ticket is not available for check-in."
+                        : "Your ticket is available after the booking is confirmed."}
+                    </p>
+                  )}
+                  {detail.ticket && (
+                    <>
+                      {detail.ticket.state === "available" && (
+                        <p>Valid until {ist(detail.ticket.expires)} IST</p>
+                      )}
+                      <StatusPill value={detail.ticket.state} />
+                    </>
+                  )}
+                  {detail.ticket?.barcode && (
+                    <details className="customer-barcode">
+                      <summary>Show admission barcode</summary>
+                      <img
+                        src={detail.ticket.barcode}
+                        width={390}
+                        height={56}
+                        alt="Gaming ticket barcode for check-in"
+                      />
+                    </details>
+                  )}
+                </aside>
               </div>
               {detail.gatewayState === "review" && (
                 <p>
@@ -548,12 +739,15 @@ export function CustomerPortal() {
                 />
               )}
               {detail.ticket && (
-                <div className="actions">
+                <div
+                  className="actions customer-detail-actions"
+                  aria-label="Documents"
+                >
                   <button
                     className="button secondary"
                     onClick={() => void download("invoice", detail.booking)}
                   >
-                    Download invoice
+                    <FileDown size={17} /> Download invoice
                   </button>
                   {detail.ticket.state === "available" && (
                     <>
@@ -563,7 +757,7 @@ export function CustomerPortal() {
                           void download("ticket pdf", detail.booking)
                         }
                       >
-                        Download gaming pass
+                        <Ticket size={17} /> Download gaming pass
                       </button>
                       {detail.ticket.qr && (
                         <a
@@ -571,7 +765,7 @@ export function CustomerPortal() {
                           href={detail.ticket.qr}
                           download={detail.booking.reference + "-qr.png"}
                         >
-                          Save ticket QR
+                          <QrCode size={17} /> Save ticket QR
                         </a>
                       )}
                       {detail.ticket.barcode && (
@@ -580,7 +774,7 @@ export function CustomerPortal() {
                           href={detail.ticket.barcode}
                           download={detail.booking.reference + "-barcode.png"}
                         >
-                          Save barcode
+                          <ScanBarcode size={17} /> Save barcode
                         </a>
                       )}
                       <button
@@ -613,31 +807,26 @@ export function CustomerPortal() {
                           }
                         }}
                       >
-                        Request ticket delivery
+                        <Send size={17} /> Request ticket delivery
                       </button>
                     </>
                   )}
                 </div>
               )}
-              {detail.ticket?.qr && (
-                <img
-                  src={detail.ticket.qr}
-                  width={176}
-                  height={176}
-                  alt="Private gaming ticket QR"
-                />
-              )}
-              <div className="actions">
+              <div
+                className="actions customer-detail-actions"
+                aria-label="Manage booking"
+              >
                 <Link href="/contact" className="button secondary">
-                  Contact support about changes
+                  <MessageCircle size={17} /> Contact support
                 </Link>
                 <Link
                   href={
                     "/book?plan=" + encodeURIComponent(detail.booking.plan_id)
                   }
-                  className="text-link"
+                  className="button outline"
                 >
-                  Book this package again
+                  <RotateCcw size={17} /> Book again
                 </Link>
                 {upcoming(detail.booking, now) && (
                   <button
@@ -669,33 +858,40 @@ export function CustomerPortal() {
                       );
                     }}
                   >
-                    <CalendarDays size={16} /> Add to calendar
+                    <CalendarPlus size={17} /> Add to calendar
                   </button>
                 )}
               </div>
-            </div>
+            </section>
           )}
           <div className="customer-bookings">
             {copy.map((booking) => (
-              <article className="panel" key={booking.id}>
-                <img
+              <article
+                className="panel customer-booking-card"
+                key={booking.id}
+                data-selected={selected === booking.id || undefined}
+              >
+                <Image
                   src={passArtwork(booking.plan_id, booking.platform)}
                   alt=""
-                  width={414}
-                  height={231}
-                  loading="lazy"
+                  width={160}
+                  height={105}
+                  sizes="(max-width: 520px) 68px, (max-width: 820px) 105px, 158px"
+                  className="customer-booking-img"
                 />
-                <div className="stack">
-                  <small>
-                    {booking.reference} · {booking.platform.toUpperCase()} ·{" "}
-                    {duration(booking.minutes)}
-                  </small>
+                <div className="customer-card-copy">
+                  <p className="customer-reference">{booking.reference}</p>
                   <h3>{booking.plan_name}</h3>
                   <p>
-                    {booking.booking_mode === "rental" ? "Pickup " : ""}
-                    {ist(booking.starts_at)} → {ist(booking.ends_at)} IST
+                    {booking.platform.toUpperCase()} ·{" "}
+                    {duration(booking.minutes)}
                   </p>
-                  <div className="actions">
+                  <p className="customer-schedule">
+                    <Clock3 size={15} /> {schedule(booking)}
+                  </p>
+                </div>
+                <div className="customer-card-actions">
+                  <div className="actions customer-card-status">
                     <StatusPill
                       value={
                         booking.booking_mode === "rental"
@@ -703,19 +899,35 @@ export function CustomerPortal() {
                           : booking.status
                       }
                     />
-                    <StatusPill value={booking.payment} />
+                    <StatusPill value={paymentStatus(booking)} />
+                  </div>
+                  <div className="customer-amount">
+                    <small>
+                      {booking.paid_amount != null
+                        ? "Amount received"
+                        : "Booking total"}
+                    </small>
                     <strong>
                       {money(booking.paid_amount ?? booking.total)}
                     </strong>
                   </div>
                   <button
                     className="button secondary"
-                    onClick={() => void openBooking(booking.id)}
+                    aria-controls={
+                      selected === booking.id && detail
+                        ? "customer-detail"
+                        : undefined
+                    }
+                    aria-expanded={selected === booking.id && Boolean(detail)}
+                    onClick={(event) =>
+                      void openBooking(booking.id, event.currentTarget)
+                    }
                   >
                     {booking.payment === "unpaid" &&
                     booking.status === "pending"
                       ? "View booking and payment"
-                      : "View booking details"}
+                      : "View booking details"}{" "}
+                    <ArrowRight size={16} />
                   </button>
                 </div>
               </article>

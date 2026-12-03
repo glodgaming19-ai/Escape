@@ -1,3 +1,8 @@
+import {
+  summarizePayment,
+  type PaymentRecord,
+} from "../../../lib/booking-finance";
+import { paymentRows } from "../../../lib/receipt-data";
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { configured, db } from "../../../lib/db";
@@ -66,27 +71,20 @@ export async function GET(req: NextRequest) {
   ]);
   if (bookings.error || !Array.isArray(bookings.data))
     return error("Could not load your bookings. Try again.", 503);
-  const paid = bookings.data.filter(
-    (booking) => booking.payment === "received",
+  const settled = bookings.data.filter((booking) =>
+    ["received", "refunded"].includes(booking.payment),
   );
-  const orders = paid.length
-    ? await client
-        .from("gateway_orders")
-        .select("booking_id,amount,payable_amount")
-        .in(
-          "booking_id",
-          paid.map((booking) => booking.id),
-        )
-        .eq("state", "verified")
+  const ledger = settled.length
+    ? await paymentRows(
+        client,
+        settled.map((booking) => booking.id),
+      )
     : null;
-  const adjustments = new Map<string, number>();
-  for (const order of orders?.data ?? []) {
-    adjustments.set(
-      order.booking_id,
-      (adjustments.get(order.booking_id) ?? 0) +
-        (order.payable_amount ?? order.amount) -
-        order.amount,
-    );
+  const paymentByBooking = new Map<string, PaymentRecord[]>();
+  for (const row of ledger?.data ?? []) {
+    const existing = paymentByBooking.get(row.booking_id) ?? [];
+    existing.push(row);
+    paymentByBooking.set(row.booking_id, existing);
   }
   return respond({
     emailConfigured: true,
@@ -94,8 +92,13 @@ export async function GET(req: NextRequest) {
     session,
     bookings: bookings.data.map((booking) => ({
       ...booking,
-      ...(adjustments.has(booking.id)
-        ? { paid_amount: booking.total + adjustments.get(booking.id)! }
+      ...(booking.payment === "received" && !ledger?.error
+        ? {
+            paid_amount: summarizePayment(
+              booking,
+              paymentByBooking.get(booking.id) ?? [],
+            ).received,
+          }
         : {}),
     })),
     giveaway: events.data?.[0] ?? null,

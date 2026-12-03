@@ -1,3 +1,6 @@
+import { summarizePayment } from "./booking-finance";
+import { bookingEmail, deliveryTestEmail } from "./email-templates";
+import { receiptLedger } from "./receipt-data";
 import { createHash, createHmac } from "node:crypto";
 import { recordOperation } from "./operation-diagnostics";
 import { db, localMode } from "./db";
@@ -124,23 +127,54 @@ async function send(delivery: Delivery): Promise<SendResult> {
     (email && !delivery.email)
   )
     return { state: "failed", reason: "Recipient details are unavailable." };
-  let details = "";
+  let message;
   if (email) {
-    const { data } = await db()
-      .from("bookings")
-      .select("plan_name,starts_at")
-      .eq("id", delivery.booking_id)
-      .maybeSingle();
-    if (data)
-      details =
-        data.plan_name +
-        " · " +
-        new Intl.DateTimeFormat("en-IN", {
-          dateStyle: "medium",
-          timeStyle: "short",
-          timeZone: "Asia/Kolkata",
-        }).format(new Date(data.starts_at)) +
-        " IST\n";
+    const client = db();
+    const [booking, ledger, ticket] = await Promise.all([
+      client
+        .from("bookings")
+        .select(
+          "reference,name,plan_name,starts_at,ends_at,total,base_price,discount,booking_mode,payment,status,offline_method,upi_reference",
+        )
+        .eq("id", delivery.booking_id)
+        .maybeSingle(),
+      receiptLedger(client, delivery.booking_id),
+      client
+        .from("gaming_tickets")
+        .select("expires_at,redeemed_at")
+        .eq("booking_id", delivery.booking_id)
+        .maybeSingle(),
+    ]);
+    if (booking.error || ledger.error || ticket.error)
+      return {
+        state: delivery.attempts < 4 ? "pending" : "failed",
+        reason: "Booking details could not be read.",
+      };
+    if (
+      !booking.data ||
+      booking.data.payment !== "received" ||
+      ["cancelled", "expired", "rejected", "no-show"].includes(
+        booking.data.status,
+      )
+    )
+      return {
+        state: "failed",
+        reason: "The booking is no longer eligible for delivery.",
+      };
+    const available = Boolean(
+      ticket.data &&
+      !ticket.data.redeemed_at &&
+      Date.parse(ticket.data.expires_at) > Date.now() &&
+      Date.parse(booking.data.ends_at) > Date.now(),
+    );
+    message = bookingEmail(
+      config.origin,
+      key,
+      booking.data,
+      summarizePayment(booking.data, ledger.data ?? []),
+      "confirmation",
+      available,
+    );
   }
   try {
     const response = await fetch(
@@ -165,14 +199,7 @@ async function send(delivery: Delivery): Promise<SendResult> {
             ? {
                 from: config.emailFrom,
                 to: [delivery.email],
-                subject: "Your Escape Gaming Arena ticket",
-                text:
-                  "Your booking " +
-                  delivery.reference +
-                  " is confirmed. Open your private ticket and download your invoice here.\n\n" +
-                  details +
-                  link +
-                  "\n\nKeep this link private.",
+                ...message,
               }
             : whatsappTemplate(config, delivery.phone!, link),
         ),
@@ -312,8 +339,11 @@ export async function deliveryProviderCheck(
                 ? {
                     from: c.emailFrom,
                     to: [recipient],
-                    subject: "Escape Gaming Arena delivery test",
-                    text: "This is an administrator-requested delivery test. No booking or payment was created.",
+                    ...deliveryTestEmail(
+                      c.origin,
+                      c.emailFrom ?? "",
+                      new Date().toISOString(),
+                    ),
                   }
                 : whatsappTemplate(c, recipient, c.origin + "/contact"),
             ),
