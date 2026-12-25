@@ -8,9 +8,6 @@ const config: NextConfig = {
       "./public/document-fonts/*.ttf",
     ],
   },
-  async rewrites() {
-    return [{ source: "/art/:id", destination: "/api/media?kind=art&id=:id" }];
-  },
   serverExternalPackages: ["@electric-sql/pglite"],
   async headers() {
     return [

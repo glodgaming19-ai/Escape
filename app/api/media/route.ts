@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { admin } from "../../../lib/admin";
 import { allowedOrigin } from "../../../lib/request-origin";
 import { db, localMode } from "../../../lib/db";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import sharp from "sharp";
-import { z } from "zod";
+
 import { logAction } from "../../../rental/store";
-const folder = (e: boolean) => (e ? "rental-evidence" : "rental-art");
+import { folder, readMedia } from "../../../rental/media";
 export async function POST(req: NextRequest) {
   const user = await admin();
   if (!user || !allowedOrigin(req, true))
@@ -49,23 +49,5 @@ export async function POST(req: NextRequest) {
   }
 }
 export async function GET(req: NextRequest) {
-  const id = req.nextUrl.searchParams.get("id"),
-    e = req.nextUrl.searchParams.get("kind") !== "art";
-  if (!z.string().uuid().safeParse(id).success || (e && !(await admin())))
-    return new Response(null, { status: 403 });
-  const name = folder(e);
-  try {
-    const bytes = localMode()
-      ? await readFile(".escape-local/" + name + "/" + id)
-      : await (await db().storage.from(name).download(id!)).data?.arrayBuffer();
-    if (!bytes) throw Error();
-    return new Response(bytes, {
-      headers: {
-        "Content-Type": "image/webp",
-        "Cache-Control": e ? "private, no-store" : "public, max-age=86400",
-      },
-    });
-  } catch {
-    return new Response(null, { status: 404 });
-  }
+  return readMedia(req.nextUrl.searchParams.get("id"), true);
 }
