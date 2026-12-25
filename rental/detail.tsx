@@ -104,6 +104,7 @@ export function Detail({
   change: Change;
   close: () => void;
 }) {
+  const [scan, setScan] = useState("");
   const [photos, save] = useState<string[]>([]),
     [msg, set] = useState(""),
     [busy, wait] = useState(false);
@@ -204,6 +205,40 @@ export function Detail({
                       required
                       name="pass"
                       placeholder="Scan or enter code"
+                      value={scan}
+                      onChange={(e) => setScan(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Scan QR with a camera or pass image
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const url = URL.createObjectURL(f);
+                        setScan("");
+                        try {
+                          const { BrowserQRCodeReader } =
+                            await import("@zxing/browser");
+                          const code = (
+                            await new BrowserQRCodeReader().decodeFromImageUrl(
+                              url,
+                            )
+                          ).getText();
+                          const result = await api("scan", { pass: code });
+                          if (result.id !== o.id) throw Error();
+                          setScan(code);
+                        } catch {
+                          alert(
+                            "Could not match this pass. Check the order or enter the pass manually.",
+                          );
+                        } finally {
+                          URL.revokeObjectURL(url);
+                        }
+                      }}
                     />
                   </label>
                   <label className="check">

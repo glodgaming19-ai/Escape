@@ -749,7 +749,12 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
               Rent this kit <ArrowRight />
             </a>
           ) : (
-            step === 0 && (
+            step === 0 &&
+            (!available ? (
+              <a href="/contact?topic=Waitlist" className="btn">
+                Join waitlist <ArrowRight />
+              </a>
+            ) : (
               <button
                 className="btn"
                 disabled={!available || !start || !calendar}
@@ -757,7 +762,7 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
               >
                 Continue <ArrowRight />
               </button>
-            )
+            ))
           )}
           {!step && (
             <>
@@ -779,13 +784,19 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
       {checkout && !step && (
         <div className="mobileTotal">
           <b>{money(charge(q) + q.deposit)}</b>
-          <button
-            className="btn small"
-            disabled={!available || !start || !calendar}
-            onClick={() => reset(1)}
-          >
-            Continue
-          </button>
+          {!available ? (
+            <a className="btn small" href="/contact?topic=Waitlist">
+              Join waitlist
+            </a>
+          ) : (
+            <button
+              className="btn small"
+              disabled={!start || !calendar}
+              onClick={() => reset(1)}
+            >
+              Continue
+            </button>
+          )}
         </div>
       )}
     </section>

@@ -564,6 +564,14 @@ function record(s: State, o: Order, data: unknown, now: number) {
         "Document the reason and upload return evidence first.",
       );
   }
+  if (p.type === "Pending refund")
+    check(p.amount <= b.held + b.revenue, "Amount exceeds refundable funds.");
+  if (p.type === "Deposit refund" || p.type === "Refund") {
+    const pending = o.payments.find(
+      (v) => v.type === "Pending refund" && v.amount === p.amount,
+    );
+    if (pending) pending.type = "Refund reconciled";
+  }
   o.payments.push({ ...p, at: now });
   history(o, p.type + " • " + money(p.amount), now);
   if (balance(o).paid && ["Approved", "Awaiting Payment"].includes(o.status))

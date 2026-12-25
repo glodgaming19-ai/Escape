@@ -91,3 +91,27 @@ do $$ begin
   create trigger rental_bridge after insert on public.inbox for each row execute function public.rental_inbox_bridge();
  end if;
 end $$;
+
+-- Uploads and document sends must not invalidate an administrator's open draft.
+create function public.rental_log(operator_id uuid,event_name text,subject text)
+returns void language sql security definer set search_path=public,pg_temp as $$
+ insert into rental_history(actor,activity,target) values(operator_id::text,event_name,subject)
+$$;
+revoke all on function rental_log(uuid,text,text) from public,anon,authenticated;
+grant execute on function rental_log(uuid,text,text) to service_role;
+
+-- Keep restorable configuration versions, including the exact published policies.
+create table public.rental_versions(
+ revision bigint primary key, configuration jsonb not null, saved_at timestamptz not null default now()
+);
+alter table public.rental_versions enable row level security;
+revoke all on rental_versions from public,anon,authenticated;
+create function public.rental_version_snapshot() returns trigger language plpgsql security definer set search_path=public,pg_temp as $$
+begin
+ if old.configuration is distinct from new.configuration then
+  insert into rental_versions(revision,configuration) values(new.revision,new.configuration);
+ end if;
+ return new;
+end $$;
+revoke all on function rental_version_snapshot() from public,anon,authenticated;
+create trigger rental_versions_update after update on public.rental_control for each row execute function public.rental_version_snapshot();

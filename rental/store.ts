@@ -62,15 +62,13 @@ export async function commit(
       "The rental migration is pending. New orders and administrative changes are paused.",
     );
     const t = s.requests.find((x) => x.id === target)!;
-    const { error } = await db()
-      .from("inbox")
-      .insert({
-        kind: inboxKind,
-        name: t.name,
-        email: t.email,
-        message: t.details,
-        custom_details: t,
-      });
+    const { error } = await db().from("inbox").insert({
+      kind: inboxKind,
+      name: t.name,
+      email: t.email,
+      message: t.details,
+      custom_details: t,
+    });
     check(!error, "Could not save the enquiry. Contact us on Instagram.");
     return;
   }
@@ -86,4 +84,12 @@ export async function commit(
     data === true,
     "Availability or order data changed. Refresh and retry.",
   );
+}
+export async function logAction(user: string, event: string, subject: string) {
+  const { error } = await db().rpc("rental_log", {
+    operator_id: user,
+    event_name: event,
+    subject,
+  });
+  if (error) throw Error("Audit unavailable");
 }

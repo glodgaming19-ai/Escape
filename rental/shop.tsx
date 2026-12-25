@@ -113,6 +113,10 @@ function Countdown({ d }: { d: Shop }) {
     <div className="clock">
       {time >= end ? (
         "Reservations closed"
+      ) : time >= start && d.settings.paused ? (
+        <a href="/contact?topic=Waitlist">
+          Reservations paused · Join waitlist
+        </a>
       ) : (
         <>
           <span>

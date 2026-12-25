@@ -1,8 +1,9 @@
 import { deliver } from "../../../rental/mail";
 import { NextRequest } from "next/server";
+import { db } from "../../../lib/db";
 import { admin } from "../../../lib/admin";
 import { allowedOrigin } from "../../../lib/request-origin";
-import { commit, readState } from "../../../rental/store";
+import { logAction, readState } from "../../../rental/store";
 import { hash } from "../../../rental/engine";
 import { balance, charge } from "../../../rental/ledger";
 import { stamp, money, policyNames } from "../../../rental/catalog";
@@ -11,7 +12,16 @@ import fontkit from "@pdf-lib/fontkit";
 import { readFile } from "node:fs/promises";
 export async function POST(req: NextRequest) {
   if (!allowedOrigin(req, true)) return new Response(null, { status: 403 });
-  const body = await req.json(),
+  const ip =
+    req.headers.get("x-vercel-forwarded-for") ||
+    req.headers.get("x-real-ip") ||
+    "local";
+  const limit = await db().rpc("consume_limit", {
+    p_key: hash("rental-doc:" + ip),
+    p_max: 60,
+  });
+  if (limit.data !== true) return new Response(null, { status: 429 });
+  const body = await req.json().catch(() => ({})),
     s = await readState();
   const o = body.token
     ? s.orders.find((x) => x.id === body.id)
@@ -136,7 +146,7 @@ export async function POST(req: NextRequest) {
   line("www.glodcore.in   •   Pune, Maharashtra");
   const bytes = Buffer.from(await pdf.save());
   if (body.send && staff) {
-    await commit(s, staff.id, "Invoice email requested", o.id);
+    await logAction(staff.id, "Invoice email requested", o.id);
     const sent = await deliver(o, bytes);
     return Response.json({ sent }, { status: sent ? 200 : 503 });
   }

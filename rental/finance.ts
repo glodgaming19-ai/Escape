@@ -98,8 +98,25 @@ export function alerts(s: State, now: number) {
     if (i === 11 || i === 12) add("Inspect returned kit");
     if ((i >= 13 || i === -1) && b.held) add("Deposit refund pending");
     if (i === -1 && b.revenue) add("Review cancellation refund");
-    if (i >= 0 && orderMargin(s, o, true) < 0)
-      add("Profit Guard • projected loss");
+    if (i >= 0 && orderMargin(s, o, true) < 0) {
+      const transport = s.expenses
+        .filter(
+          (e) =>
+            e.order === o.id && ["Delivery", "Collection"].includes(e.category),
+        )
+        .reduce((n, x) => n + x.amount, 0);
+      const margin = orderMargin(s, o, true);
+      add(
+        "Profit Guard • " +
+          money(-margin) +
+          " projected loss" +
+          (transport && margin + transport >= 0
+            ? " after transport"
+            : o.discount && margin + o.discount >= 0
+              ? " after discount"
+              : ""),
+      );
+    }
     if (
       i >= 0 &&
       i < 13 &&

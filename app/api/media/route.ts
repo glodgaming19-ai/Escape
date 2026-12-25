@@ -6,7 +6,7 @@ import { db, localMode } from "../../../lib/db";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { z } from "zod";
-import { readState, commit } from "../../../rental/store";
+import { logAction } from "../../../rental/store";
 const folder = (e: boolean) => (e ? "rental-evidence" : "rental-art");
 export async function POST(req: NextRequest) {
   const user = await admin();
@@ -42,8 +42,7 @@ export async function POST(req: NextRequest) {
         .upload(id, content, { contentType: "image/webp" });
       if (result.error) throw Error();
     }
-    const state = await readState();
-    await commit(state, user.id, "Upload " + name, id);
+    await logAction(user.id, "Upload " + name, id);
     return Response.json({ id, url: "/art/" + id });
   } catch {
     return new Response(null, { status: 400 });
