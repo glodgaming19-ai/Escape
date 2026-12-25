@@ -781,7 +781,7 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
           )}
         </aside>
       </div>
-      {checkout && !step && (
+      {!short && !step && (
         <div className="mobileTotal">
           <b>{money(charge(q) + q.deposit)}</b>
           {!available ? (

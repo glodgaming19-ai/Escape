@@ -388,6 +388,7 @@ function Section({
   );
 }
 export function Store({ data: d, page }: { data: Shop; page: string }) {
+  const [sticky, setSticky] = useState(false);
   const home = page === "home",
     w = d.website,
     ig = "https://www.instagram.com/" + w.instagram + "/";
@@ -403,7 +404,17 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
     document
       .querySelectorAll("main section")
       .forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
+    const rentalButtons =
+      document.querySelector(".hero .actions") ||
+      document.querySelector("header");
+    const visibility = new IntersectionObserver(([entry]) =>
+      setSticky(!entry.isIntersecting && entry.boundingClientRect.top < 0),
+    );
+    if (rentalButtons) visibility.observe(rentalButtons);
+    return () => {
+      observer.disconnect();
+      visibility.disconnect();
+    };
   }, []);
   return (
     <div
@@ -591,11 +602,13 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
           </a>
         </div>
       </footer>
-      {!["track", "contact", "rent"].includes(page) && (
-        <a className="btn sticky" href="/rent">
-          Rent Now <ArrowRight />
-        </a>
-      )}
+      {sticky &&
+        !d.settings.maintenance &&
+        !["track", "contact", "rent", "plans", "rentals"].includes(page) && (
+          <a className="btn sticky" href="/rent">
+            Rent Now <ArrowRight />
+          </a>
+        )}
     </div>
   );
 }

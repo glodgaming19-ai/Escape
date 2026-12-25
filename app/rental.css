@@ -1186,24 +1186,35 @@ th {
   }
 }
 @media (max-width: 760px) {
+  .hero {
+    background: #060b19;
+  }
   .hero picture {
-    bottom: 9%;
-    height: 41%;
+    inset: auto 0 54px;
+    height: min(94vw, 390px);
+    mask-image: linear-gradient(transparent, black 10%, black 87%, transparent);
   }
   .hero picture img {
-    object-position: 50% 64%;
+    object-fit: contain;
+    object-position: center;
   }
   .hero:after {
-    background: linear-gradient(
-      180deg,
-      #060b19 0%,
-      #060b19 47%,
-      transparent 59%,
-      transparent 82%,
-      #030713 92%
-    );
+    background: none;
   }
   .copy {
-    padding-bottom: min(76vw, 380px);
+    padding-bottom: min(89vw, 370px);
+  }
+  .hero .clock {
+    position: relative;
+    z-index: 1;
+  }
+  .hero picture img {
+    mask-image: linear-gradient(
+      90deg,
+      transparent,
+      #000 5%,
+      #000 95%,
+      transparent
+    );
   }
 }
