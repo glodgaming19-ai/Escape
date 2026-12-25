@@ -1,14 +1,16 @@
-import type { MetadataRoute } from "next";
-export default function sitemap(): MetadataRoute.Sitemap {
+import { policyPaths } from "../rental/catalog";
+export default function sitemap() {
   return [
     "",
-    "/gaming",
-    "/pricing",
-    "/offers",
-    "/events",
-    "/contact",
-    "/policies",
-  ].map((path) => ({
-    url: (process.env.SITE_URL || "http://localhost:3000") + path,
+    "rentals",
+    "plans",
+    "addons",
+    "offers",
+    "guide",
+    "contact",
+    "policies",
+    ...policyPaths,
+  ].map((p) => ({
+    url: (process.env.SITE_URL || "https://www.glodcore.in") + "/" + p,
   }));
 }

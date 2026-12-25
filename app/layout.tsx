@@ -1,39 +1,26 @@
-import { PageMotion } from "../components/page-motion";
 import type { Metadata } from "next";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/space-grotesk/wght.css";
-import "./style.css";
-import "./premium.css";
-import "./brand.css";
-function metadataOrigin() {
-  try {
-    const site = new URL(process.env.SITE_URL ?? "");
-    if (site.protocol === "http:" || site.protocol === "https:")
-      return new URL(site.origin);
-  } catch {}
-  return new URL("http://localhost:3000");
-}
+import "@fontsource/barlow-condensed/latin-800-italic.css";
+import "./rental.css";
 export const metadata: Metadata = {
-  metadataBase: metadataOrigin(),
+  metadataBase: new URL(process.env.SITE_URL || "https://www.glodcore.in"),
   title: {
-    default: "Escape Gaming Arena — PS5 & GTA VI Gaming in Pune",
+    default: "Escape Gaming Arena — PS5 Rentals in Pune",
     template: "%s | Escape Gaming Arena",
   },
   description:
-    "Experience GTA VI on PS5 starting at ₹50. Book gaming sessions and explore Christmas festival offers at Escape Gaming Arena, Pune.",
+    "Rent a PlayStation 5 for one to seven days with free delivery and collection in eligible Pune locations.",
   openGraph: {
-    title: "Escape Gaming Arena — Enter. Play. Escape.",
-    images: ["/hero.webp"],
+    title: "Escape Gaming Arena • PlayStation rentals in Pune",
+    images: ["/rentals.webp"],
   },
   icons: { icon: "/escape-icon.png" },
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body>
-        {children}
-        <PageMotion />
-      </body>
+    <html lang="en-IN">
+      <body>{children}</body>
     </html>
   );
 }

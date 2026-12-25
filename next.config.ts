@@ -1,17 +1,15 @@
 import type { NextConfig } from "next";
 const config: NextConfig = {
   poweredByHeader: false,
+  devIndicators: false,
   outputFileTracingIncludes: {
-    "/api/arena": [
+    "/api/document": [
       "./public/escape-ticket-logo.png",
-      "./public/ticket-art/*.jpg",
       "./public/document-fonts/*.ttf",
     ],
-    "/api/admin": [
-      "./public/escape-ticket-logo.png",
-      "./public/ticket-art/*.jpg",
-      "./public/document-fonts/*.ttf",
-    ],
+  },
+  async rewrites() {
+    return [{ source: "/art/:id", destination: "/api/media?kind=art&id=:id" }];
   },
   serverExternalPackages: ["@electric-sql/pglite"],
   async headers() {

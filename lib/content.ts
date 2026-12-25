@@ -137,7 +137,7 @@ export const settings = {
   buffer: 0,
   closed: [] as string[],
   instagram: "https://www.instagram.com/itz._gg_/",
-  location: "Sagar Colony, Near Shrushti Appartment, Pune",
+  location: "Pune, Maharashtra",
   headline: "THE NEXT LEVEL OF GAMING STARTS HERE.",
   announcement: "Christmas Gaming Festival · 21–27 December 2026",
 };
