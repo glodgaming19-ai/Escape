@@ -23,3 +23,12 @@ test("new and saved launch settings use the new handle without overwriting custo
   cfg.website.instagram = "another.account";
   assert.equal(shop(cfg, Date.now()).website.instagram, "another.account");
 });
+
+import { reservationsReleased } from "../lib/deployment";
+test("a public deployment does not implicitly release reservations", () => {
+  const env = { NODE_ENV: "production", VERCEL_ENV: "production" } as const;
+  assert.equal(reservationsReleased(env), false);
+  assert.equal(reservationsReleased({...env, RENTAL_BOOKINGS_ENABLED: "false"}), false);
+  assert.equal(reservationsReleased({...env, RENTAL_BOOKINGS_ENABLED: "true", VERCEL_ENV: "preview"}), false);
+  assert.equal(reservationsReleased({...env, RENTAL_BOOKINGS_ENABLED: "true"}), true);
+});

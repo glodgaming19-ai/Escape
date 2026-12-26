@@ -1,3 +1,4 @@
+import { reservationsReleased } from "../lib/deployment";
 import { currentInstagram } from "../lib/site";
 import { enabled } from "./gateway";
 import { measure } from "./monitor";
@@ -68,8 +69,9 @@ async function readCatalogue(current: number) {
     const { data, error } = await db().rpc("rental_catalog");
     if (!error) {
       const catalogue = shop(data || defaults, Date.now());
+      if (!reservationsReleased()) catalogue.settings.paused = true;
       catalogue.automatic =
-        enabled() && (await db().rpc("rental_gateway_ready")).data === true;
+        reservationsReleased() && enabled() && (await db().rpc("rental_gateway_ready")).data === true;
       if (current === version)
         cached = { until: Date.now() + 15000, catalogue };
       measure("catalog.miss", performance.now() - started);

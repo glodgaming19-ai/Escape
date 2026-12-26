@@ -1,3 +1,5 @@
+import { dateKey } from "../../../rental/catalog";
+import { reservationsReleased } from "../../../lib/deployment";
 import { famGatewayConfig } from "../../../lib/famgateway-config";
 import { reserve } from "../../../rental/gateway";
 import {
@@ -62,6 +64,8 @@ async function handle(req: NextRequest) {
         response.headers.set("X-Operation", "rentals." + action);
       return response;
     };
+    if (!reservationsReleased() && ["calendar", "order"].includes(action))
+      return send({ error: "Reservations are paused. Contact Escape for updates." }, 503);
     const restricted = [
       "admin",
       "change",
@@ -141,6 +145,30 @@ async function handle(req: NextRequest) {
           state_filter: filter.status,
           offset_rows: filter.offset,
         });
+        // V2 still has rental_read, but lacks the paginated operations RPC.
+        // Only an authenticated owner/admin can reach this branch.
+        if (["PGRST202", "42883"].includes(result.error?.code || "")) {
+          const { orders } = await readState();
+          const term = filter.query.trim().toLowerCase();
+          const matches = orders.filter(o =>
+            (!filter.status || filter.status === o.status) &&
+            (!term || [o.id, o.customer.name, o.customer.email, o.customer.phone,
+              ...o.units, ...o.payments.map(p => p.reference)]
+              .join(" ").toLowerCase().includes(term)) &&
+            (!filter.date || [o.created, o.start, o.end, ...o.payments.map(p => p.at)]
+              .some(t => dateKey(t) === filter.date)));
+          return send({
+            count: matches.length,
+            rows: matches.slice(filter.offset, filter.offset + 20).map(o => ({
+              id: o.id, customer: { name: o.customer.name }, status: o.status,
+              start: o.start, end: o.end, driver: o.driver, invoice: o.invoice,
+              base: o.base, extras: o.extras, games: o.games, discount: o.discount,
+              deposit: o.deposit,
+              payments: o.payments.map(({type, amount, verified, settledAmount}) =>
+                ({type, amount, verified, settledAmount})),
+            })),
+          });
+        }
         check(
           !result.error,
           "Order search unavailable. Check the operations migration.",
@@ -254,7 +282,7 @@ async function handle(req: NextRequest) {
           ...s,
           gatewayStatus: {
             configured: cfg.configured,
-            enabled: await gatewayReady(),
+            enabled: reservationsReleased() && await gatewayReady(),
           },
         });
       }

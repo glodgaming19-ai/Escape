@@ -36,24 +36,29 @@ async function open() {
       end if;
     end $$;
     create table if not exists escape_local_migrations(name text primary key);`);
-  const migrations = join(process.cwd(), "supabase", "migrations");
-  for (const name of (await readdir(migrations))
-    .filter((name) => name.endsWith(".sql"))
-    .sort()) {
-    const sql = await readFile(join(migrations, name), "utf8");
-    await db.transaction(async (tx) => {
-      if (
-        (
-          await tx.query(
-            "select 1 from escape_local_migrations where name=$1",
-            [name],
-          )
-        ).rows.length
-      )
-        return;
-      await tx.exec(sql);
-      await tx.query("insert into escape_local_migrations values($1)", [name]);
-    });
+  // Only the disposable PGlite fixture rehearses pending upgrades automatically.
+  for (const migrations of [
+    join(process.cwd(), "supabase", "migrations"),
+    join(process.cwd(), "docs", "pending-sql"),
+  ]) {
+    for (const name of (await readdir(migrations))
+      .filter((name) => name.endsWith(".sql"))
+      .sort()) {
+      const sql = await readFile(join(migrations, name), "utf8");
+      await db.transaction(async (tx) => {
+        if (
+          (
+            await tx.query(
+              "select 1 from escape_local_migrations where name=$1",
+              [name],
+            )
+          ).rows.length
+        )
+          return;
+        await tx.exec(sql);
+        await tx.query("insert into escape_local_migrations values($1)", [name]);
+      });
+    }
   }
   await db.query("insert into auth.users values($1) on conflict do nothing", [
     localAdmin.id,

@@ -12,7 +12,7 @@
    where kind='orders'
    group by 1 having count(*) > 1;
    ```
-3. In Supabase SQL Editor, run the entire [operations migration](../supabase/migrations/20261226000000_rental_operations.sql) once within a transaction. It requires the V2 rental tables. The new tables use RLS with browser access revoked. Server functions perform privileged operations. Keep the service key server-only. Preview environments need their own staging database, site URL and isolated email configuration.
+3. In Supabase SQL Editor, run the entire [operations migration](pending-sql/20261226000000_rental_operations.sql) once within a transaction. It requires the V2 rental tables. The new tables use RLS with browser access revoked. Server functions perform privileged operations. Keep the service key server-only. Preview environments need their own staging database, site URL and isolated email configuration.
 4. Keep public signup disabled. In Authentication → Users, confirm the intended owner's email and copy that user's UUID. In the SQL Editor replace the placeholder with that UUID and check the returned row.
 
    ```sql

@@ -24,8 +24,9 @@ jobs:
       - run: npm run build
       - name: Check production routes and staff redirect
         run: |
-          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3399 &
+          SITE_URL=http://127.0.0.1:3399 node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3399 &
           server=$!
           trap 'kill "$server"' EXIT
           curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3399/ -o /dev/null
           node tests/rental-health.mjs
+          node tests/release-paused.mjs

@@ -54,7 +54,13 @@ const nav = [
   ["/track", "Track Order"],
   ["/contact", "Contact"],
 ];
-function Header({ page }: { page: string }) {
+function accepting(d: Shop) {
+  const s = d.settings;
+  return Boolean(d.online && !s.paused && !s.maintenance && s.gtaVerified &&
+    s.deliveryEnabled && s.policiesApproved && (s.manualFallback || d.automatic) &&
+    d.products.length);
+}
+function Header({ page, ready }: { page: string; ready: boolean }) {
   const [open, set] = useState(false);
   return (
     <header>
@@ -79,8 +85,8 @@ function Header({ page }: { page: string }) {
         </nav>
         <div className="row">
           <ArenaAudio />
-          <a className="btn small" href="/rent">
-            Rent Now <ArrowUpRight size={16} />
+          <a className="btn small" href={ready ? "/rent" : "/plans"}>
+            {ready ? "Rent Now" : "Plans"} <ArrowUpRight size={16} />
           </a>
           <button
             className="hamb icon"
@@ -215,8 +221,8 @@ function Hero({ d }: { d: Shop }) {
             </div>
           )}
           <div className="row actions">
-            <a className="btn" href="/rent">
-              Rent Your PS5 <ArrowRight size={19} />
+            <a className="btn" href={accepting(d) ? "/rent" : "/plans"}>
+              {accepting(d) ? "Rent Your PS5" : "View rental plans"} <ArrowRight size={19} />
             </a>
             <a className="btn ghost" href="#plans">
               Explore the kit
@@ -258,6 +264,7 @@ function Slides({ d }: { d: Shop }) {
         There are no active offers. <a href="/plans">See rental plans</a>
       </p>
     );
+  const redirect = !accepting(d) && /^\/(rent|book|booking|payment)([?#/]|$)/.test(s.url);
   return (
     <div
       className="slide panel"
@@ -286,8 +293,8 @@ function Slides({ d }: { d: Shop }) {
             .replace("{week}", money(p.plans[6].price))
             .replace("{average}", money(Math.round(p.plans[6].price / 7)))}
         </p>
-        <a className="btn" href={s.url}>
-          {s.cta} <ArrowRight size={18} />
+        <a className="btn" href={redirect ? "/plans" : s.url}>
+          {redirect ? "View plans" : s.cta} <ArrowRight size={18} />
         </a>
         <div className="row controls">
           <button
@@ -419,6 +426,7 @@ function Section({
 }
 export function Store({ data: d, page }: { data: Shop; page: string }) {
   const [sticky, setSticky] = useState(false);
+  const ready = accepting(d);
   const home = page === "home",
     w = d.website,
     ig = "https://www.instagram.com/" + w.instagram + "/";
@@ -448,12 +456,13 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
   }, []);
   return (
     <div
+      data-release="v21-public"
       onClick={(e) => {
         if ((e.target as Element).closest("button,a")) playArenaSound("tap");
       }}
     >
       <Vitals />
-      <Header page={page} />
+      <Header page={page} ready={ready} />
       {w.announcement && <div className="notice">{w.announcement}</div>}
       {d.settings.maintenance &&
       ![
@@ -499,7 +508,18 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             </>
           )}
           <main className="shell stack">
-            {page === "rent" && <Rental d={d} />}
+            {!ready && ["rent", "plans", "rentals"].includes(page) && (
+              <section className="panel end" data-booking="paused">
+                <div className="kicker">Escape Gaming Arena · Pune</div>
+                <h2>Reservations are paused</h2>
+                <p>Browse rental plans or ask us when bookings will open. No payment is required.</p>
+                <div className="row actions">
+                  <a className="btn" href="/contact">Contact Escape <ArrowRight size={18} /></a>
+                  <a href="/track">Track an existing order</a>
+                </div>
+              </section>
+            )}
+            {page === "rent" && ready && <Rental d={d} />}
             {(home || page === "offers") && <Slides d={d} />}
             {(home || page === "rentals" || page === "plans") && (
               <>
@@ -535,7 +555,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                                 <a
                                   key={i}
                                   href={
-                                    "/rent?product=" + p.id + "&days=" + (i + 1)
+                                    !ready ? "/contact" : "/rent?product=" + p.id + "&days=" + (i + 1)
                                   }
                                 >
                                   {i + 1} {i ? "days" : "day"}
@@ -557,14 +577,14 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                               ),
                           )}
                         </div>
-                        <a className="btn" href={"/rent?product=" + p.id}>
-                          Choose this kit <ArrowRight size={18} />
+                        <a className="btn" href={ready ? "/rent?product=" + p.id : "/contact"}>
+                          {ready ? "Choose this kit" : "Ask about this kit"} <ArrowRight size={18} />
                         </a>
                       </div>
                     </div>
                   ))}
                 </section>
-                <Checker d={d} />
+                {ready && <Checker d={d} />}
               </>
             )}
             {(home || page === "guide") && (
@@ -699,9 +719,9 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
               "rent",
             ].includes(page) && (
               <div className="end panel">
-                <h2>Ready to play?</h2>
-                <a className="btn" href="/rent">
-                  Rent Now <ArrowRight />
+                <h2>{ready ? "Ready to play?" : "Questions about rentals?"}</h2>
+                <a className="btn" href={ready ? "/rent" : "/contact"}>
+                  {ready ? "Rent Now" : "Contact Escape"} <ArrowRight />
                 </a>
               </div>
             )}
@@ -720,7 +740,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
           </a>
         </div>
       </footer>
-      {sticky &&
+      {sticky && ready &&
         !d.settings.maintenance &&
         ![
           "track",

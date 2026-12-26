@@ -24,3 +24,10 @@ export function permittedDatabase(value?: string, environment?: string) {
     return false;
   }
 }
+
+// The public catalogue can launch before staff, stock and payments are ready.
+// Test fixtures use an isolated development server. Hosted previews never take orders.
+export function reservationsReleased(env: NodeJS.ProcessEnv = process.env) {
+  return env.NODE_ENV === "development" && !env.VERCEL_ENV ||
+    env.VERCEL_ENV === "production" && env.RENTAL_BOOKINGS_ENABLED === "true";
+}

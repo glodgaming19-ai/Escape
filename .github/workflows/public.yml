@@ -17,3 +17,9 @@ jobs:
         with:
           node-version: 24
       - run: node tests/public-domain.mjs
+      - if: github.ref_name != 'escapearena-v21'
+        run: npm ci --ignore-scripts --no-audit
+      - if: github.ref_name != 'escapearena-v21'
+        run: node tests/hosted-preview.mjs --public
+        env:
+          CHROME_BIN: /usr/bin/google-chrome

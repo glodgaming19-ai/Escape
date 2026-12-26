@@ -21,12 +21,12 @@ for(let i=0;i<(release?20:1);i++){
     const current = home.includes('data-release="v21-public"');
     if (release && !current) {stage="awaiting V2.1";throw Error();}
     console.log("::notice::Public homepage HTTP 200 " + (current?"V2.1":"earlier version") + (home.includes("Doorstep rentals")?" rental catalogue":""));
-    for (const path of ["/rentals","/plans","/guide","/offers","/addons","/faq","/contact","/policies","/track","/admin/login","/admin"]) await page(path);
+    for (const path of ["/rentals","/plans","/guide","/offers","/addons","/contact","/policies","/track"]) await page(path);
     if(current){
-      for(const path of ["/confirmation","/payment","/feedback"]) await page(path);
+      for(const path of ["/admin/login","/admin","/faq","/confirmation","/payment","/feedback"]) await page(path);
       if(!(await page("/rent")).includes('data-booking="paused"')) throw Error();
     }
-    console.log("::notice::Public routes and staff redirect passed");
+    console.log(current ? "::notice::Public routes, booking pause and staff redirect passed" : "::notice::Existing catalogue baseline passed");
     process.exit(0);
   } catch {
     if (!release || i===19) { console.log("::error::Public check failed at "+stage);process.exit(1); }

@@ -1,8 +1,9 @@
 import { chromium } from "playwright-core";
 import { checkRoutes } from "./rental-health.mjs";
 
-const base = "https://escape-gaming-arena-git-escapearena-v21-glods-projects-cef76e0c.vercel.app";
-const token = process.env.ESCAPE_PREVIEW_ACCESS;
+const publicSite = process.argv[2] === "--public";
+const base = publicSite ? "https://www.glodcore.in" : "https://escape-gaming-arena-git-escapearena-v21-glods-projects-cef76e0c.vercel.app";
+const token = !publicSite && process.env.ESCAPE_PREVIEW_ACCESS;
 delete process.env.ESCAPE_PREVIEW_ACCESS;
 const headers = token ? { "x-vercel-protection-bypass": token } : {};
 let stage = "preview connection";
@@ -26,7 +27,7 @@ try {
   await checkRoutes(new URL(base), headers, path => { stage = "route " + path; });
   stage = "Chrome startup";
   await inspect();
-  console.log("::notice::Preview HTTP, staff redirect and mobile and desktop checks passed");
+  console.log("::notice::Hosted HTTP, staff redirect and mobile and desktop checks passed");
 } catch {
   // Never print exception details, response bodies, login links or cookies.
   console.log("::error::Hosted check failed at " + stage);
@@ -59,7 +60,7 @@ async function inspect() {
         stage = "Chrome " + path + " width " + width;
         const response = await page.goto(base + path);
         if (response.status() !== 200) throw Error("Unexpected page status");
-        await page.locator(path === "/rent" ? "#stepHeading" : "main").first().waitFor();
+        await page.locator(path === "/rent" ? '[data-booking="paused"], #stepHeading' : "main").first().waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => null));
         if (failed || await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
           throw Error("Client exception or layout overflow");

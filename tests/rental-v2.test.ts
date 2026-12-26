@@ -334,7 +334,7 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
     );
     await db.exec(
       await readFile(
-        "supabase/migrations/20261226000000_rental_operations.sql",
+        "docs/pending-sql/20261226000000_rental_operations.sql",
         "utf8",
       ),
     );
@@ -433,7 +433,7 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
     }
     await db.exec(
       await readFile(
-        "supabase/migrations/20261227000000_rental_gateway.sql",
+        "docs/pending-sql/20261227000000_rental_gateway.sql",
         "utf8",
       ),
     );
