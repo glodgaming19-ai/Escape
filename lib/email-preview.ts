@@ -13,7 +13,7 @@ export const emailPreviews = {
   test: "Administrator test",
 } as const;
 export type EmailPreview = keyof typeof emailPreviews;
-const origin = "https://escapearena.in";
+const origin = "https://www.glodcore.in";
 const sample: EmailBooking = {
   name: "Aarav Demo",
   reference: "ESC-SAMPLE-1042",
@@ -39,7 +39,7 @@ export function emailPreview(template: EmailPreview) {
   if (template === "test")
     return deliveryTestEmail(
       origin,
-      "Escape <sample@tickets.escapearena.in>",
+      "Escape <sample@tickets.glodcore.in>",
       "2026-12-03T16:30:00+05:30",
     );
   return bookingEmail(

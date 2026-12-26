@@ -305,11 +305,60 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
     await db.exec(
       "create schema auth;create table auth.users(id uuid primary key);create table profiles(id uuid primary key,role text)",
     );
+    const existing = {
+      id: "archived",
+      status: "Completed",
+      customer: { name: "Archive" },
+      payments: [
+        {
+          reference: "Before-V21",
+          amount: 10000,
+          verified: true,
+          type: "Rental",
+        },
+      ],
+    };
+    await db.query(
+      "insert into rental_records(kind,id,detail) values('orders','archived',$1)",
+      [JSON.stringify(existing)],
+    );
+    const checkSql = await readFile("docs/domain-preflight.sql", "utf8");
+    assert.equal(
+      (await db.query<{ v21_staff: boolean }>(checkSql)).rows[0].v21_staff,
+      false,
+    );
     await db.exec(
       await readFile(
         "supabase/migrations/20261226000000_rental_operations.sql",
         "utf8",
       ),
+    );
+    assert.ok(
+      Object.values(
+        (await db.query<Record<string, boolean>>(checkSql)).rows[0],
+      ).every(Boolean),
+    );
+    const access = (
+      await db.query<Record<string, boolean>>(
+        await readFile("docs/verify-rental-access.sql", "utf8"),
+      )
+    ).rows[0];
+    assert.ok(Object.values(access).every(Boolean), JSON.stringify(access));
+    assert.deepEqual(
+      (
+        await db.query<{ detail: unknown }>(
+          "select detail from rental_records where id='archived'",
+        )
+      ).rows[0].detail,
+      existing,
+    );
+    assert.equal(
+      (
+        await db.query<{ order_id: string }>(
+          "select order_id from rental_payment_refs where reference='before-v21'",
+        )
+      ).rows[0].order_id,
+      "archived",
     );
     const owner = "00000000-0000-4000-8000-000000000001",
       member = "00000000-0000-4000-8000-000000000002";
@@ -352,9 +401,10 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
       type: "Rental",
       evidence: "",
     });
-    await db.query("update rental_records set detail=$1 where kind='orders'", [
-      JSON.stringify(s.orders[0]),
-    ]);
+    await db.query(
+      "update rental_records set detail=$1 where kind='orders' and id<>'archived'",
+      [JSON.stringify(s.orders[0])],
+    );
     await assert.rejects(
       db.query("insert into rental_records values('orders','collision',$1)", [
         JSON.stringify(s.orders[0]),
@@ -421,4 +471,59 @@ test("stock, unrelated blocks, date cutoff and waitlist gates use the requested 
   assert.ok(result.waitlist);
   s.config.settings.paused = true;
   assert.equal(calendar(s, input, now).waitlist, false);
+});
+
+test("order acceptance is independent of available inventory and follows the server clock", () => {
+  const s = setup();
+  assert.equal(calendar(s, request, now).closed, "");
+  assert.match(calendar(s, request, now - day).closed, /open/);
+  s.config.settings.paused = true;
+  const result = calendar(s, request, now);
+  assert.match(result.closed, /paused/);
+  assert.ok(result.dates.some((d) => d.times.length));
+  assert.equal(result.waitlist, false);
+  assert.throws(() => createOrder(s, request, now), /paused/);
+});
+
+test("pending refunds reserve funds and verified settlements target the right request", () => {
+  const s = setup(),
+    { id } = createOrder(s, request, now),
+    order = s.orders[0];
+  const act = (op: string, value?: unknown) =>
+    adminChange(s, { op, id, value }, now);
+  const record = (
+    type: string,
+    amount: number,
+    reference: string,
+    settles?: string,
+  ) =>
+    act("payment", {
+      type,
+      amount,
+      reference,
+      settles,
+      verified: true,
+      evidence: "",
+      method: "UPI",
+    });
+  act("verify", "phone");
+  act("transition", { status: "Approved" });
+  record("Rental", 99900, "original");
+  assert.equal(order.status, "Confirmed");
+  record("Pending refund", 40000, "request1");
+  record("Pending refund", 40000, "request2");
+  assert.throws(() => record("Pending refund", 20000, "over"));
+  assert.throws(() => act("transition", { status: "Preparing" }));
+  assert.throws(() => record("Refund", 40000, "no-link"));
+  assert.throws(() => record("Refund", 40000, "invalid", "other"));
+  record("Refund", 10000, "part", "request2");
+  assert.equal(balance(order).pending, 70000);
+  assert.equal(balance(order).revenue, 89900);
+  assert.throws(() => record("Refund", 31000, "too-much", "request2"));
+  record("Refund", 30000, "final", "request2");
+  assert.equal(order.payments[1].type, "Pending refund");
+  assert.equal(order.payments[2].type, "Refund reconciled");
+  assert.equal(balance(order).pending, 40000);
+  assert.throws(() => record("Refund", 1, "again", "request2"));
+  assert.ok(!JSON.stringify(tracking(s, order)).includes("request2"));
 });

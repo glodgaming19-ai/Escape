@@ -166,13 +166,19 @@ export function area(c: Config, q: string, pin?: string) {
     )
   );
 }
-function gate(c: Config, now: number) {
+export function reservationStatus(c: Config, now: number) {
   const s = c.settings;
-  check(
-    !s.maintenance && !s.paused && s.deliveryEnabled && s.policiesApproved,
-    "Reservations are paused. Contact Escape for reopening information.",
-  );
-  check(active(s.opens, s.closes, now), "Outside the order acceptance period.");
+  if (s.maintenance || s.paused || !s.deliveryEnabled || !s.policiesApproved)
+    return "Reservations are paused. Contact Escape for reopening information.";
+  if (!active(s.opens, s.closes, now))
+    return now < ist(s.opens)
+      ? "Requests open " + s.opens + "."
+      : "This campaign has ended.";
+  return "";
+}
+function gate(c: Config, now: number) {
+  const reason = reservationStatus(c, now);
+  check(!reason, reason);
 }
 function permitted(
   c: Config,
@@ -419,21 +425,15 @@ export function calendar(s: State, data: unknown, now: number) {
         : dates.some((d) => d.reserved)
           ? "The remaining complete kits are reserved for these dates."
           : "No authorised kit covers the full rental and inspection period.";
+  const closed = reservationStatus(s.config, now);
   return {
+    closed,
     dates,
     quote: safe,
     extras,
     reason,
     diagnostics: [...reasons],
-    waitlist:
-      possible &&
-      !any &&
-      s.revision >= 0 &&
-      !cfg.paused &&
-      !cfg.maintenance &&
-      cfg.deliveryEnabled &&
-      cfg.policiesApproved &&
-      active(cfg.opens, cfg.closes, now),
+    waitlist: possible && !any && s.revision >= 0 && !closed,
   };
 }
 
@@ -563,7 +563,8 @@ export function tracking(s: State, o: Order) {
   return {
     ...out,
     payments: payments.map(
-      ({ method, type, amount, at, verified, evidence }) => ({
+      ({ method, type, amount, at, verified, evidence, settledAmount }) => ({
+        settledAmount,
         method,
         type,
         amount,
@@ -681,6 +682,7 @@ const payment = z.object({
   method: key,
   reference: key,
   evidence: text,
+  settles: key.optional(),
   verified: z.boolean(),
 });
 function record(s: State, o: Order, data: unknown, now: number) {
@@ -727,13 +729,32 @@ function record(s: State, o: Order, data: unknown, now: number) {
         "Document the reason and upload return evidence first.",
       );
   }
-  if (p.type === "Pending refund")
-    check(p.amount <= b.held + b.revenue, "Amount exceeds refundable funds.");
-  if (p.type === "Deposit refund" || p.type === "Refund") {
-    const pending = o.payments.find(
-      (v) => v.type === "Pending refund" && v.amount === p.amount,
+  const refund = p.type === "Refund" || p.type === "Deposit refund";
+  check(
+    !p.settles || refund,
+    "Only verified refunds can settle a pending reference.",
+  );
+  const remaining = b.held + b.revenue - b.pending;
+  if (p.type === "Pending refund") {
+    check(
+      p.amount <= remaining && p.amount <= Math.max(b.held, b.revenue),
+      "Amount exceeds unallocated funds. Request rental and deposit refunds separately.",
     );
-    if (pending) pending.type = "Refund reconciled";
+  }
+  if (refund && p.settles) {
+    const pending = o.payments.find(
+      (v) => v.type === "Pending refund" && v.reference === p.settles,
+    );
+    check(
+      pending && pending.amount - (pending.settledAmount || 0) >= p.amount,
+      "Select the matching pending reference and amount.",
+    );
+    pending.settledAmount = (pending.settledAmount || 0) + p.amount;
+    if (pending.settledAmount === pending.amount)
+      pending.type = "Refund reconciled";
+  } else if (refund || p.type === "Deduction") {
+    check(!refund || !b.pending, "Select the pending refund reference first.");
+    check(p.amount <= remaining, "Funds are reserved for a pending refund.");
   }
   o.payments.push({ ...p, at: now });
   history(o, p.type + " • " + money(p.amount), now);
@@ -1014,7 +1035,10 @@ export function adminChange(s: State, body: unknown, now: number) {
           "Complete the return checklist first.",
         );
       if (v.status === "Completed")
-        check(!b.held, "Reconcile the deposit first.");
+        check(
+          !b.held && !b.pending,
+          "Reconcile the deposit and pending refunds first.",
+        );
     }
     move(o, v.status, now);
   } else check(false, "Unknown action.");

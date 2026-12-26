@@ -18,7 +18,7 @@ const { bookingEmail, verificationEmail, deliveryTestEmail } =
   await import("../lib/email-templates.ts");
 hooks.deregister();
 
-const origin = "https://escapearena.in";
+const origin = "https://www.glodcore.in";
 const key = "a".repeat(64);
 const booking = {
   reference: "ESC-EXAMPLE",
@@ -103,10 +103,10 @@ test("OTP and test messages contain HTML and plain text with no secrets in subje
   assert.doesNotMatch(otp.text, /Booking reference/);
   const testMail = deliveryTestEmail(
     origin,
-    "Escape <tickets@tickets.escapearena.in>",
+    "Escape <tickets@tickets.glodcore.in>",
     "2026-12-03T14:00:00Z",
   );
   assert.match(testMail.html, /escape-ticket-logo\.png/);
-  assert.match(testMail.text, /Sending domain: tickets\.escapearena\.in/);
+  assert.match(testMail.text, /Sending domain: tickets\.glodcore\.in/);
   assert.match(testMail.text, /No booking or payment was created/);
 });

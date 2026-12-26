@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { roleOf, authClient, sessionCookie } from "../../../lib/admin";
-import { db, localMode } from "../../../lib/db";
+import { db, configured, localMode } from "../../../lib/db";
 import { localSignIn } from "../../../lib/local-data";
 import { allowedOrigin } from "../../../lib/request-origin";
 const out = (data: unknown, status = 200) =>
@@ -13,8 +13,30 @@ async function handle(req: NextRequest) {
   if (Number(req.headers.get("content-length")) > 4096)
     return Response.json({ error: "Request too large." }, { status: 413 });
   if (!allowedOrigin(req, true)) return fail("Invalid origin.", 403);
-  const body = await req.json().catch(() => null),
-    client = db();
+  const raw = await req.text();
+  if (raw.length > 4096) return fail("Request too large.", 413);
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return fail("Invalid request.");
+  }
+  if (body?.action === "logout") {
+    const response = out({ ok: true });
+    response.cookies.delete(sessionCookie);
+    const token = req.cookies.get(sessionCookie)?.value;
+    if (token && configured() && !localMode())
+      await db()
+        .auth.admin.signOut(token, "local")
+        .catch(() => {});
+    return response;
+  }
+  if (!configured() || (!localMode() && !process.env.SUPABASE_ANON_KEY))
+    return fail(
+      "Staff sign-in is not configured. Contact the site owner.",
+      503,
+    );
+  const client = db();
   if (body?.action === "recover" || body?.action === "reset") {
     if (localMode())
       return fail("Recovery is available on the hosted staff site.");
@@ -34,7 +56,12 @@ async function handle(req: NextRequest) {
     if (!email.success) return fail("Check the email address.");
     const auth = authClient();
     if (body.action === "recover") {
-      await auth.auth.resetPasswordForEmail(email.data);
+      const { error } = await auth.auth.resetPasswordForEmail(email.data);
+      if (error && (!error.status || error.status >= 500))
+        return fail(
+          "Password recovery is temporarily unavailable. Please retry.",
+          503,
+        );
       return out({ ok: true });
     }
     if (
@@ -112,14 +139,6 @@ async function handle(req: NextRequest) {
       path: "/",
       maxAge: session.expires_in,
     });
-    return response;
-  }
-  if (body?.action === "logout") {
-    const response = out({ ok: true });
-    response.cookies.delete(sessionCookie);
-    const token = req.cookies.get(sessionCookie)?.value;
-    if (token && !localMode())
-      await client.auth.admin.signOut(token, "local").catch(() => {});
     return response;
   }
   return fail("Unknown request.", 404);

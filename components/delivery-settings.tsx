@@ -158,7 +158,7 @@ export function DeliverySettings() {
             srcDoc={preview.html
               .replace("<head>", '<head><base target="_blank">')
               .replace(
-                "https://escapearena.in/escape-ticket-logo.png",
+                "https://www.glodcore.in/escape-ticket-logo.png",
                 "/escape-ticket-logo.png",
               )}
           />

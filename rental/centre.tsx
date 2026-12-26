@@ -351,31 +351,44 @@ export function Centre({
           method="post"
           onSubmit={async (e) => {
             e.preventDefault();
-            const loginForm = e.currentTarget;
-            const res = await fetch("/api/admin", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action,
-                ...values(e.currentTarget),
-              }),
-            });
-            if (res.ok) {
-              if (action === "recover") {
-                mode("reset");
+            if (!interactive || busy.current) return;
+            busy.current = true;
+            setInteractive(false);
+            set("");
+            try {
+              const loginForm = e.currentTarget;
+              const res = await fetch("/api/admin", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action,
+                  ...values(e.currentTarget),
+                }),
+              });
+              if (res.ok) {
+                if (action === "recover") {
+                  mode("reset");
+                  set(
+                    "If your email is registered, enter the code sent to your inbox.",
+                  );
+                } else if (action === "reset") {
+                  mode("login");
+                  set("Password updated. Sign in again.");
+                  loginForm.reset();
+                } else location.replace("/admin");
+              } else
                 set(
-                  "If your email is registered, enter the code sent to your inbox.",
+                  (await res.json().catch(() => null))?.error ||
+                    "Login unavailable",
                 );
-              } else if (action === "reset") {
-                mode("login");
-                set("Password updated. Sign in again.");
-                loginForm.reset();
-              } else location.replace("/admin");
-            } else
+            } catch {
               set(
-                (await res.json().catch(() => null))?.error ||
-                  "Login unavailable",
+                "Could not reach the sign-in service. Check your connection and retry.",
               );
+            } finally {
+              busy.current = false;
+              setInteractive(true);
+            }
           }}
         >
           <img width="98" alt="Escape" src="/escape-logo.webp" />
@@ -432,6 +445,7 @@ export function Centre({
             type="button"
             className="icon"
             onClick={() => {
+              if (busy.current) return;
               mode(action === "login" ? "recover" : "login");
               set("");
             }}

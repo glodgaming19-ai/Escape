@@ -1,4 +1,4 @@
-export const productionSite = "https://escapearena.in";
+export const productionSite = "https://www.glodcore.in";
 export const instagramHandle = "escapearena.in";
 
 export function siteOrigin(value = process.env.SITE_URL) {

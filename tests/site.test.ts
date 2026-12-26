@@ -6,10 +6,10 @@ import sitemap from "../app/sitemap";
 import robots from "../app/robots";
 
 test("public URLs share an origin and support a separate preview", () => {
-  assert.equal(siteOrigin(""), "https://escapearena.in");
+  assert.equal(siteOrigin(""), "https://www.glodcore.in");
   assert.equal(siteOrigin("https://preview.example/"), "https://preview.example");
-  assert.equal(siteOrigin("javascript:alert(1)"), "https://escapearena.in");
-  assert.equal(siteOrigin("https://user:secret@example.org"), "https://escapearena.in");
+  assert.equal(siteOrigin("javascript:alert(1)"), "https://www.glodcore.in");
+  assert.equal(siteOrigin("https://user:secret@example.org"), "https://www.glodcore.in");
   assert.equal(robots().sitemap, siteOrigin() + "/sitemap.xml");
   assert.ok(sitemap().every(({ url }) => new URL(url).origin === siteOrigin()));
 });

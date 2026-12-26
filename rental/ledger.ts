@@ -6,6 +6,8 @@ export type Payment = {
   at: number;
   evidence: string;
   verified: boolean;
+  settles?: string;
+  settledAmount?: number;
 };
 export type Price = {
   base: number;
@@ -22,6 +24,12 @@ export function balance(o: Price & { payments: Payment[] }) {
       .reduce((a, p) => a + p.amount, 0);
   const revenue = sum("Rental") - sum("Refund"),
     held = sum("Deposit") - sum("Deposit refund") - sum("Deduction");
+  const pending = o.payments.reduce(
+    (total, p) =>
+      total +
+      (p.type === "Pending refund" ? p.amount - (p.settledAmount || 0) : 0),
+    0,
+  );
   const due = charge(o) - revenue,
     security = o.deposit - held;
   return {
@@ -29,21 +37,23 @@ export function balance(o: Price & { payments: Payment[] }) {
     held,
     due,
     security,
-    paid: due <= 0 && security <= 0,
+    pending,
+    paid: !pending && due <= 0 && security <= 0,
     refunded: sum("Deposit refund"),
     deductions: sum("Deduction"),
-    status: o.payments.some((p) => p.type === "Pending refund")
-      ? "Refund pending"
-      : !revenue && !charge(o) && !o.deposit
-        ? "No payment required"
-        : o.payments.at(-1)?.type === "Failed" && (due > 0 || security > 0)
-          ? "Payment failed"
-          : sum("Refund") && revenue === 0
-            ? "Refunded"
-            : due <= 0 && security <= 0
-              ? "Paid"
-              : revenue
-                ? "Part paid"
-                : "Unpaid",
+    status:
+      pending > 0
+        ? "Refund pending"
+        : !revenue && !charge(o) && !o.deposit
+          ? "No payment required"
+          : o.payments.at(-1)?.type === "Failed" && (due > 0 || security > 0)
+            ? "Payment failed"
+            : sum("Refund") && revenue === 0
+              ? "Refunded"
+              : due <= 0 && security <= 0
+                ? "Paid"
+                : revenue
+                  ? "Part paid"
+                  : "Unpaid",
   };
 }

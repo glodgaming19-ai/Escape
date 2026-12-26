@@ -41,3 +41,9 @@ Owner → System health shows up to 500 measurements from the current runtime in
 Online payment processing is disabled. Use independent manual confirmation with a unique reference. Confirm merchant eligibility, the current provider specification, settled amounts, retry and signed event handling in a sandbox before connecting a rental gateway. The historical café gateway tests cover the old contract only.
 
 Run `node tests/rental-health.mjs https://your-staging-host.example` against the canonical preview origin and repeat against the production origin after promotion. This read-only check expects public storefront routes and a signed-out staff redirect. For access-controlled previews use a runner with approved preview access. Keep deployment protection enabled. The check does not exercise inventory, authentication or payment writes.
+
+## Release verification
+
+After the V2.1 migration run [the read-only access check](verify-rental-access.sql) in Supabase SQL Editor. All five columns should be true. If any fail, pause promotion and inspect grants, RLS, the receipt trigger and allocation exclusion constraint. Do not grant browser roles direct table access. Verify the original order, payment and equipment counts before reopening. The current site remains on https://www.glodcore.in and Instagram uses @escapearena.in.
+
+To reconcile a pending refund, select the original request reference in the order ledger. Record the new, independently verified transaction reference and the actual amount returned. Partial settlements reduce the selected request's remaining amount. Pending requests reserve funds and block fulfilment. Review older unresolved entries before dispatch. These ledger actions record manual transactions only. They never send money.

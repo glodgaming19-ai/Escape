@@ -357,6 +357,7 @@ export function Detail({
         {o.payments.map((p) => (
           <p key={p.reference}>
             {stamp(p.at)} · {p.type} · {money(p.amount)} · {p.reference} ·{" "}
+            {p.settles && "settles " + p.settles + " · "}
             {p.method} · {p.verified ? "Verified" : "Unverified"} {p.evidence}
           </p>
         ))}
@@ -369,6 +370,7 @@ export function Detail({
             if (
               await run("payment", {
                 ...v,
+                settles: v.settles || undefined,
                 amount: Math.round(+v.amount * 100),
                 verified: !!v.verified,
               })
@@ -412,6 +414,25 @@ export function Detail({
               <input name="reference" required />
             </label>
           </div>
+          {b.pending > 0 && (
+            <label>
+              Pending refunds · {money(b.pending)}
+              <select name="settles">
+                <option value="">
+                  Choose a reference when recording a refund
+                </option>
+                {o.payments
+                  .filter((p) => p.type === "Pending refund")
+                  .map((p) => (
+                    <option key={p.reference} value={p.reference}>
+                      {p.reference} · {money(p.amount - (p.settledAmount || 0))}{" "}
+                      left
+                    </option>
+                  ))}
+              </select>
+              Use a new transaction reference for the verified refund.
+            </label>
+          )}
           <label>
             Evidence and reconciliation notes
             <input name="evidence" />

@@ -52,6 +52,16 @@ async function ready() {
   const issues = [];
   page.on("pageerror", (e) => issues.push(e.message));
   try {
+    const restricted = await page.request.post(base + "/api/rentals", {
+      headers: { Origin: base },
+      data: { action: "admin" },
+    });
+    assert.equal(restricted.status(), 401);
+    const wrongOrigin = await page.request.post(base + "/api/admin", {
+      headers: { Origin: "https://other.example" },
+      data: { action: "login" },
+    });
+    assert.equal(wrongOrigin.status(), 403);
     await page.goto(base + "/admin", {
       timeout: 60000,
       waitUntil: "networkidle",
@@ -118,6 +128,21 @@ async function ready() {
       op: "configure",
       value: cfg,
       revision: s.revision,
+    });
+    await api({
+      action: "change",
+      op: "pause",
+      value: true,
+      revision: (await api({ action: "admin" })).revision,
+    });
+    const closed = await api({ action: "calendar", product: "PS5", days: 3 });
+    assert.equal(closed.dates.length, 0);
+    assert.match(closed.closed, /paused/);
+    await api({
+      action: "change",
+      op: "configure",
+      value: cfg,
+      revision: (await api({ action: "admin" })).revision,
     });
     await page.reload();
     await page.getByText("ESCAPE CONTROL CENTRE", { exact: true }).waitFor();

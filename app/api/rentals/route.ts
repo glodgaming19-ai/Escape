@@ -4,7 +4,7 @@ import { after, NextRequest, NextResponse } from "next/server";
 import { health, measure } from "../../../rental/monitor";
 import { staffMember } from "../../../lib/admin";
 import { allowedOrigin } from "../../../lib/request-origin";
-import { db } from "../../../lib/db";
+import { db, localMode } from "../../../lib/db";
 import { z } from "zod";
 import { commit, readState } from "../../../rental/store";
 import {
@@ -143,12 +143,21 @@ async function handle(req: NextRequest) {
         if (staff.role !== "owner")
           return send({ error: "Owner access required." }, 403);
         if (action === "health") return send(health());
+        const target_id = z.string().uuid().parse(d.id);
+        const permission = z
+          .enum(["admin", "delivery", "finance", "support", "revoked"])
+          .parse(d.role);
+        if (permission !== "revoked" && !localMode()) {
+          const target = await db().auth.admin.getUserById(target_id);
+          check(
+            !target.error && target.data.user?.email_confirmed_at,
+            "Select an existing staff account with a confirmed email.",
+          );
+        }
         const result = await db().rpc("rental_assign", {
           person: staff.id,
-          target_id: z.string().uuid().parse(d.id),
-          permission: z
-            .enum(["admin", "delivery", "finance", "support", "revoked"])
-            .parse(d.role),
+          target_id,
+          permission,
         });
         check(!result.error, "Check the staff ID and owner permissions.");
         return send({ ok: true });
@@ -236,11 +245,16 @@ async function handle(req: NextRequest) {
           if (entry) {
             check(
               entry.amount === d.value.amount &&
-                entry.type === d.value.type &&
+                (entry.type === d.value.type ||
+                  (entry.type === "Refund reconciled" &&
+                    d.value.type === "Pending refund")) &&
+                entry.settles === d.value.settles?.trim() &&
                 entry.method === d.value.method?.trim() &&
                 entry.evidence === d.value.evidence?.trim() &&
                 (entry.verified === d.value.verified ||
-                  ["Failed", "Pending refund"].includes(entry.type)),
+                  ["Failed", "Pending refund", "Refund reconciled"].includes(
+                    entry.type,
+                  )),
               "This payment reference already has different details.",
             );
             return send({ ok: true, replayed: true });
@@ -277,6 +291,14 @@ async function handle(req: NextRequest) {
           "Rental scheduling is offline while the database is upgraded.",
         );
         const { diagnostics, ...result } = calendar(s, d, now);
+        // Staff diagnostics still show future stock while the public gate is closed.
+        if (result.closed)
+          return send({
+            ...result,
+            dates: [],
+            extras: {},
+            reason: result.closed,
+          });
         return send(result);
       }
       case "order":

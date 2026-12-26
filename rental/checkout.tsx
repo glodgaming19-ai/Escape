@@ -12,7 +12,6 @@ import {
 import {
   api,
   Shop,
-  active,
   stamp,
   ist,
   split,
@@ -232,6 +231,7 @@ export function Rental({ d }: { d: Shop }) {
     [code, type] = useState(""),
     [coupon, apply] = useState(""),
     [calendar, load] = useState<{
+      closed: string;
       dates: Slot[];
       quote: Price;
       extras: Record<number, Record<string, number>>;
@@ -282,13 +282,13 @@ export function Rental({ d }: { d: Shop }) {
         if (!live) return;
         load(r);
         const first = r.dates.find((v: Slot) => v.times.length);
-        if (first && !start) pick(first.date.slice(0, 7));
+        if (first && !start && !date) pick(first.date.slice(0, 7));
         if (start && !r.dates.some((v: Slot) => v.times.includes(start))) {
           select(0);
           setDate("");
           count({});
           go(2);
-          show("Availability changed. Choose a new handover.");
+          show(r.closed || "Availability changed. Choose a new handover.");
         }
       })
       .catch((e) => {
@@ -299,6 +299,19 @@ export function Rental({ d }: { d: Shop }) {
       live = false;
     };
   }, [query, d.online, id, access, reload]);
+  // Recheck closed campaigns and held stock while the date picker is visible.
+  useEffect(() => {
+    if (step !== 2 || access || !d.online) return;
+    const update = () => {
+      if (!document.hidden) retry((v) => v + 1);
+    };
+    const timer = window.setInterval(update, 60000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [step, access, d.online]);
   if (!p)
     return (
       <div>
@@ -334,13 +347,7 @@ export function Rental({ d }: { d: Shop }) {
     discount: calendar?.quote.discount || 0,
     games: 0,
   };
-  const available =
-    now &&
-    d.online &&
-    !s.paused &&
-    s.policiesApproved &&
-    s.deliveryEnabled &&
-    active(s.opens, s.closes, now);
+  const available = now && d.online && calendar && !calendar.closed;
   const dates = calendar?.dates.filter((x) => x.date.startsWith(month)) || [];
   const change = (n: number) => {
     select(0);
@@ -666,15 +673,9 @@ export function Rental({ d }: { d: Shop }) {
               <p>
                 One day is 24 hours. Delivery and collection times are in IST.
               </p>
-              {!available && (
+              {(!d.online || calendar?.closed) && (
                 <div className="notice">
-                  {!d.online
-                    ? "Availability is offline."
-                    : now < ist(s.opens)
-                      ? "Requests open " + s.opens
-                      : now >= ist(s.closes) + day
-                        ? "This campaign has ended."
-                        : "Requests are paused pending approval of service and equipment."}{" "}
+                  {!d.online ? "Availability is offline." : calendar?.closed}{" "}
                   <a href="/contact">Contact support</a>
                 </div>
               )}
@@ -691,6 +692,14 @@ export function Rental({ d }: { d: Shop }) {
                 </p>
               ) : !calendar && d.online ? (
                 <div className="skeleton" />
+              ) : calendar?.closed ? (
+                <button
+                  className="icon"
+                  type="button"
+                  onClick={() => retry((v) => v + 1)}
+                >
+                  Refresh availability
+                </button>
               ) : (
                 calendar && (
                   <>
