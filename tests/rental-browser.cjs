@@ -49,7 +49,37 @@ async function ready() {
     reducedMotion: "reduce",
   });
   page.setDefaultTimeout(45000);
+  const evidence = process.env.ESCAPE_QA_DIR;
+  const capture = async (name) => {
+    if (!evidence) return;
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 910 });
+      await page.evaluate(async () => {
+        window.scrollTo(0, 0);
+        await document.fonts.ready;
+        await Promise.all(
+          [...document.images].map((img) => {
+            img.loading = "eager";
+            return img.decode().catch(() => {});
+          }),
+        );
+      });
+      await page.waitForTimeout(370);
+      await page.screenshot({
+        path: join(evidence, name + "-" + width + ".png"),
+        fullPage: true,
+        mask: [page.locator('input[aria-label="Private link"]')],
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 930 });
+    console.log("Captured", name);
+  };
   const issues = [];
+  if (evidence)
+    page.on("console", (msg) => {
+      if (msg.type() === "error")
+        console.log("Browser error", msg.text().slice(0, 160));
+    });
   page.on("pageerror", (e) => issues.push(e.message));
   try {
     const restricted = await page.request.post(base + "/api/rentals", {
@@ -157,6 +187,17 @@ async function ready() {
     );
     assert.equal(await page.locator(".plans,.calendar").count(), 0);
     await page.screenshot({ path: folder + "/home.png" });
+    await capture("home");
+    if (evidence) {
+      await page.locator('[aria-label="Audio controls"]').click();
+      await capture("audio");
+      await page.locator('[aria-label="Audio controls"]').click();
+      await page.setViewportSize({ width: 390, height: 910 });
+      await page.locator('header [aria-label="Menu"]').click();
+      await capture("navigation");
+      await page.goto(base + "/offers", { waitUntil: "networkidle" });
+      await capture("offers");
+    }
     await page.goto(base + "/rent");
     await page
       .getByText("Slots available for 3 days", { exact: true })
@@ -164,15 +205,18 @@ async function ready() {
     const next = async () => page.locator(".summary .btn").click();
     await next();
     await page.getByRole("button", { name: /3 days/ }).click();
+    await capture("plans");
     await page.screenshot({ path: folder + "/plans.png" });
     await next();
     await page.locator('button[title^="' + date(2) + '"]').click();
     await page.getByRole("button", { name: /10:00 am/i }).click();
+    await capture("schedule");
     await page.screenshot({ path: folder + "/schedule.png" });
     await next();
     await page.getByLabel(/Extra DualSense/).selectOption("1");
     await page.getByText("Request monitor", { exact: true }).click();
     await page.getByPlaceholder("Preferred titles").fill("Sports");
+    await capture("addons");
     await next();
     await page.getByLabel("Locality").fill("Sample");
     await page.getByLabel("PIN code").fill("411001");
@@ -184,12 +228,17 @@ async function ready() {
       ["Delivery address", "Sample address"],
     ])
       await page.getByLabel(key).fill(v);
+    await capture("details");
     await page.getByText("Review order", { exact: true }).click();
+    await capture("review");
     await page.getByText("Continue to payment", { exact: true }).click();
+    await capture("payment");
     for (const checkbox of await page.getByRole("checkbox").all())
       await checkbox.check();
     await page.getByText("Submit rental request", { exact: true }).click();
     await page.getByText("Rental request received", { exact: true }).waitFor();
+    await page.getByText("Order timeline", { exact: true }).waitFor();
+    await capture("confirmation");
     const state = await api({ action: "admin" });
     assert.equal(state.orders[0].extras, 75000);
     assert.equal(
@@ -198,6 +247,12 @@ async function ready() {
     );
     await page.getByText(/Track Order ↗/).click();
     await page.getByText("Order timeline", { exact: true }).waitFor();
+    await capture("tracking");
+    const bad = await page.request.post(base + "/api/document", {
+      headers: { Origin: base },
+      data: { id: state.orders[0].id, token: "invalid", kind: "Quotation" },
+    });
+    assert.equal(bad.status(), 404);
     const data = await api({
       action: "orders",
       query: "Sample",
@@ -226,6 +281,18 @@ async function ready() {
       verified: true,
     };
     await change("payment", payment);
+    await change("invoice", {});
+    for (const kind of ["Invoice", "Receipt", "Quotation"]) {
+      const document = await page.request.post(base + "/api/document", {
+        headers: { Origin: base },
+        data: { id: order.id, kind },
+      });
+      assert.equal(document.status(), 200);
+      assert.equal((await document.body()).subarray(0, 4).toString(), "%PDF");
+    }
+    console.log(
+      "Invoice, receipt, quotation PDF and invalid document credential checks passed",
+    );
     const duplicate = await change("payment", payment);
     assert.ok(duplicate.replayed);
     assert.equal((await api({ action: "admin" })).orders[0].payments.length, 1);
@@ -244,6 +311,7 @@ async function ready() {
     await page.goto(base + "/feedback", { waitUntil: "networkidle" });
     await page.locator('input[name="rating"][value="4"]').check();
     await page.locator('select[name="area"]').selectOption("Website");
+    await capture("feedback");
     await page.screenshot({ path: folder + "/feedback.png", fullPage: true });
     await page.getByLabel("Name", { exact: true }).fill("Test Visitor");
     await page
@@ -255,7 +323,14 @@ async function ready() {
     await page.getByRole("button", { name: "Send feedback" }).click();
     const link = await page.getByLabel("Private link").inputValue();
     await page.goto(base + "/admin#Feedback");
+    await page.getByText("Feedback · Test Visitor · New").waitFor();
+    await page.getByLabel("Search feedback").fill("photos");
+    await page.getByLabel("Rating", { exact: true }).selectOption("1");
+    await page.getByText("No ratings in this selection").waitFor();
+    await page.getByLabel("Rating", { exact: true }).selectOption("4");
+    await page.getByText(/4.0\/5 average/).waitFor();
     await page.getByText("Feedback · Test Visitor · New").click();
+    await capture("feedback-admin");
     await page.getByText(/4\/5 · Website/).waitFor();
     await page
       .getByLabel("Reply on private tracking page")
@@ -265,6 +340,19 @@ async function ready() {
     await page.goto(link);
     await page.getByText("Thanks for the suggestion").waitFor();
     console.log("Visitor feedback, staff queue and private reply passed");
+    if (evidence) {
+      for (const name of [
+        "Orders",
+        "Payments",
+        "Inventory",
+        "Owner",
+        "Overview",
+      ]) {
+        await page.goto(base + "/admin#" + name, { waitUntil: "networkidle" });
+        await page.locator("h2").filter({ hasText: name }).first().waitFor();
+        await capture(name);
+      }
+    }
     for (const width of [320, 390, 768, 1366]) {
       await page.setViewportSize({ width, height: 850 });
       for (const path of [

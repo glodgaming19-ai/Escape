@@ -1,6 +1,15 @@
 "use client";
 import { useState } from "react";
-import { api, money, stamp, stages, ended, ist, dateKey } from "./catalog";
+import {
+  requestStatus,
+  api,
+  money,
+  stamp,
+  stages,
+  ended,
+  ist,
+  dateKey,
+} from "./catalog";
 import { balance, charge } from "./ledger";
 import { Order, State, Ticket } from "./engine";
 import { orderMargin } from "./finance";
@@ -12,7 +21,7 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
   return (
     <details>
       <summary>
-        {r.topic} · {r.name} · {r.status}
+        {r.topic} · {r.name} · {requestStatus(r)}
       </summary>
       <p>
         {r.rating && (
@@ -112,7 +121,9 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
                     "Rejected",
                   ]
               ).map((v) => (
-                <option key={v}>{v}</option>
+                <option key={v} value={v}>
+                  {requestStatus({ topic: r.topic, status: v })}
+                </option>
               ))}
             </select>
           </label>
@@ -408,6 +419,8 @@ export function Detail({
                   "Deposit refund",
                   "Deduction",
                   "Pending refund",
+                  "Processing",
+                  "Cancelled",
                   "Failed",
                 ].map((x) => (
                   <option key={x}>{x}</option>
@@ -460,6 +473,11 @@ export function Detail({
             <input type="checkbox" name="verified" />I verified this entry
             against the transaction or reviewed evidence.
           </label>
+          <small>
+            Processing, cancelled and failed attempts never count as receipts.
+            Give each attempt a unique internal reference. Enter the real
+            transaction reference only after independent verification.
+          </small>
           <button className="btn">Record entry</button>
         </form>
       </details>

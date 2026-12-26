@@ -97,7 +97,7 @@ export const launchSlides = [
   ],
   [
     "UPGRADE YOUR SETUP",
-    "Extra controller ₹250/day subject to approval. Monitors and games on enquiry.",
+    "Check your dates for extra controllers. Monitors and games on enquiry.",
     "Explore Add-ons",
     "/addons",
   ],
@@ -235,6 +235,15 @@ export const stages = [
   "Completed",
 ];
 export const ended = ["Expired", "Rejected", "Cancelled", "Completed"];
+export function requestStatus(r: { topic: string; status: string }) {
+  return r.topic === "Feedback"
+    ? r.status === "Completed"
+      ? "Resolved"
+      : r.status === "Rejected"
+        ? "Closed"
+        : r.status
+    : r.status;
+}
 export const feedbackAreas = [
   "Website",
   "Booking",

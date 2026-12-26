@@ -18,6 +18,11 @@ export function health() {
     return {
       route,
       count: values.length,
+      errorRate:
+        (
+          (100 * values.filter((v) => v.status >= 400).length) /
+          values.length
+        ).toFixed(1) + "%",
       errors: values.filter((v) => v.status >= 400).length,
       p50: percentile(0.5),
       p95: percentile(0.95),

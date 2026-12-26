@@ -413,7 +413,12 @@ export function calendar(s: State, data: unknown, now: number) {
           }
         }
       }
-    dates.push({ date, times, reserved: reserved && !times.length, outside });
+    dates.push({
+      date,
+      times,
+      reserved: reserved && !times.length,
+      outside: outside || !handovers.some((t) => ist(date, t) > now),
+    });
   }
   const { kinds, ...safe } = quote;
   const any = dates.some((d) => d.times.length);
@@ -659,6 +664,20 @@ export function enquiry(s: State, data: unknown, now: number) {
     o || (q.name && q.email && publicTopics.includes(q.topic)),
     "Use your private tracking link for this request.",
   );
+  if (q.topic === "Feedback") {
+    const email = (o?.customer.email || q.email!).toLowerCase();
+    check(
+      !s.requests.some(
+        (r) =>
+          r.topic === "Feedback" &&
+          r.created > now - 60000 &&
+          r.email.toLowerCase() === email &&
+          r.details === q.details &&
+          r.order === (o?.id || ""),
+      ),
+      "This feedback was already received. Check your private link.",
+    );
+  }
   const amount =
     q.topic === "Extension" ? extension(s, o!, q.days || 1, now).amount : 0;
   const token = random(),
@@ -689,6 +708,8 @@ const payment = z.object({
     "Refund",
     "Deposit refund",
     "Deduction",
+    "Processing",
+    "Cancelled",
     "Failed",
     "Pending refund",
   ]),
@@ -712,11 +733,20 @@ function record(s: State, o: Order, data: unknown, now: number) {
   );
   const inactive = ended.includes(o.status),
     returned = ["Inspected", "Completed"].includes(o.status);
-  if (p.type === "Failed" || p.type === "Pending refund") p.verified = false;
+  if (["Processing", "Cancelled", "Failed", "Pending refund"].includes(p.type))
+    p.verified = false;
   else
     check(
       p.verified,
       "Verify the transaction or reviewed deduction before recording it.",
+    );
+  if (["Processing", "Cancelled", "Failed"].includes(p.type))
+    check(
+      !inactive &&
+        !returned &&
+        stages.indexOf(o.status) >= 2 &&
+        p.amount <= b.due + b.security,
+      "Check order approval and outstanding amount.",
     );
   if (["Rental", "Deposit"].includes(p.type)) {
     check(
@@ -830,6 +860,7 @@ export function adminChange(s: State, body: unknown, now: number) {
       o = s.orders.find((v) => v.id === value);
     check(
       t &&
+        ["Waitlist", "Game or accessory"].includes(t.topic) &&
         o &&
         !t.order &&
         t.email.toLowerCase() === o.customer.email &&

@@ -3,7 +3,17 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { OrderPage } from "./orders";
 import { Menu, Bell, ArrowUpRight, Maximize, LogOut } from "lucide-react";
 import { State, Order } from "./engine";
-import { api, stamp, money, dateKey, day, ended, stages } from "./catalog";
+import {
+  requestStatus,
+  feedbackAreas,
+  api,
+  stamp,
+  money,
+  dateKey,
+  day,
+  ended,
+  stages,
+} from "./catalog";
 import { alerts, finance, orderMargin } from "./finance";
 import { balance, charge } from "./ledger";
 import { Editor, sections, Change } from "./editor";
@@ -225,6 +235,7 @@ export function Centre({
   owner?: boolean;
 }) {
   const [method, setMethod] = useState(""),
+    [verification, setVerification] = useState(""),
     [paymentType, setType] = useState(""),
     [command, palette] = useState(false),
     [term, find] = useState("");
@@ -243,6 +254,8 @@ export function Centre({
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
   const [action, mode] = useState("login");
+  const [rating, rate] = useState(""),
+    [areaFilter, selectArea] = useState("");
   const [interactive, setInteractive] = useState(false);
   useEffect(() => setInteractive(true), []);
   const session = signedIn,
@@ -286,7 +299,10 @@ export function Centre({
   useEffect(() => {
     tick(Date.now());
     show(localStorage.getItem("charts") !== "off");
-    if (innerWidth < 900) toggle(true);
+    const compactScreen = matchMedia("(max-width: 900px)");
+    const resize = () => toggle(compactScreen.matches);
+    resize();
+    compactScreen.addEventListener("change", resize);
     function route() {
       const name = decodeURIComponent(location.hash.slice(1));
       if (name.startsWith("ESC-")) {
@@ -305,6 +321,7 @@ export function Centre({
     window.addEventListener("hashchange", route);
     const t = setInterval(() => tick(Date.now()), 15000);
     return () => {
+      compactScreen.removeEventListener("change", resize);
       clearInterval(t);
       window.removeEventListener("hashchange", route);
     };
@@ -327,6 +344,10 @@ export function Centre({
     if (innerWidth < 900) toggle(true);
     set("");
     pick("");
+    search("");
+    filter("");
+    rate("");
+    selectArea("");
     window.scrollTo(0, 0);
   }
   const change: Change = async (op, value, id) => {
@@ -702,8 +723,14 @@ export function Centre({
           <div className="row tools">
             <input
               type="search"
-              aria-label="Search orders"
-              placeholder="Order, customer, unit or transaction"
+              aria-label={
+                page === "Feedback" ? "Search feedback" : "Search orders"
+              }
+              placeholder={
+                page === "Feedback"
+                  ? "Search messages, names or references"
+                  : "Order, customer, unit or transaction"
+              }
               value={query}
               onChange={(e) => search(e.target.value)}
             />
@@ -719,7 +746,10 @@ export function Centre({
               onChange={(e) => pick(e.target.value)}
             >
               <option value="">All statuses</option>
-              {[...stages, "Expired", "Cancelled", "Rejected"].map((x) => (
+              {(page === "Feedback"
+                ? ["New", "Reviewing", "Resolved", "Closed"]
+                : [...stages, "Expired", "Cancelled", "Rejected"]
+              ).map((x) => (
                 <option key={x}>{x}</option>
               ))}
             </select>
@@ -738,7 +768,8 @@ export function Centre({
           />
         ) : (
           <>
-            {(query || date || status) &&
+            {page !== "Feedback" &&
+              (query || date || status) &&
               ![
                 "Orders",
                 "Payments",
@@ -767,6 +798,21 @@ export function Centre({
             )}
             {owner && page === "Owner" && (
               <section className="stack">
+                {!c.settings.paused && (
+                  <button
+                    className="btn danger"
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Pause new reservations? Existing orders stay active.",
+                        )
+                      )
+                        change("pause");
+                    }}
+                  >
+                    Pause new reservations
+                  </button>
+                )}
                 <h3>Team access</h3>
                 <form
                   className="row"
@@ -820,6 +866,10 @@ export function Centre({
                 {health.length > 0 && <Table rows={health} open={go} />}
                 <Metrics
                   entries={{
+                    ...financial,
+                    "Pending approvals": pending.length,
+                    "Available consoles": free.length,
+                    "Overdue returns": live.filter((o) => o.end < time).length,
                     "Paid supplier costs": money(f.supplier),
                     "Projected collections less recorded costs": money(
                       f.revenue + f.outstanding - f.expenses,
@@ -1144,7 +1194,24 @@ export function Centre({
               (() => {
                 const selected = s.requests.filter((r) =>
                   page === "Feedback"
-                    ? r.topic === "Feedback"
+                    ? r.topic === "Feedback" &&
+                      (!q ||
+                        [
+                          r.name,
+                          r.id,
+                          r.email,
+                          r.order,
+                          r.details,
+                          r.response,
+                          r.area,
+                        ]
+                          .join(" ")
+                          .toLowerCase()
+                          .includes(q)) &&
+                      (!date || dateKey(r.created) === date) &&
+                      (!status || requestStatus(r) === status) &&
+                      (!rating || Number(rating) === r.rating) &&
+                      (!areaFilter || r.area === areaFilter)
                     : page === "Waitlist"
                       ? r.topic === "Waitlist"
                       : page === "Custom Enquiries"
@@ -1155,12 +1222,71 @@ export function Centre({
                             "Feedback",
                           ].includes(r.topic),
                 );
-                return selected.length ? (
-                  selected.map((r) => (
-                    <RequestCard key={r.id + r.status} r={r} change={change} />
-                  ))
-                ) : (
-                  <p>No requests in this queue. Refresh to check again.</p>
+                const scores = selected.flatMap((r) =>
+                  r.rating && r.rating >= 1 && r.rating <= 5 ? [r.rating] : [],
+                );
+                return (
+                  <>
+                    {page === "Feedback" && (
+                      <section className="panel stack">
+                        <div className="row">
+                          <select
+                            aria-label="Feedback area"
+                            value={areaFilter}
+                            onChange={(e) => selectArea(e.target.value)}
+                          >
+                            <option value="">All topics</option>
+                            {feedbackAreas.map((v) => (
+                              <option key={v}>{v}</option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="Rating"
+                            value={rating}
+                            onChange={(e) => rate(e.target.value)}
+                          >
+                            <option value="">All ratings</option>
+                            {[5, 4, 3, 2, 1].map((n) => (
+                              <option key={n} value={n}>
+                                {n}/5
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <strong>
+                          {scores.length
+                            ? (
+                                scores.reduce((sum, v) => sum + v, 0) /
+                                scores.length
+                              ).toFixed(1) +
+                              "/5 average · " +
+                              Math.round(
+                                (100 * scores.filter((v) => v >= 4).length) /
+                                  scores.length,
+                              ) +
+                              "% rated 4 or 5"
+                            : "No ratings in this selection"}
+                        </strong>
+                        <small>
+                          {scores.length} ratings · {selected.length} matching
+                          submissions
+                        </small>
+                      </section>
+                    )}
+                    {selected.length ? (
+                      selected.map((r) => (
+                        <RequestCard
+                          key={r.id + r.status}
+                          r={r}
+                          change={change}
+                        />
+                      ))
+                    ) : (
+                      <p>
+                        No matching requests. Check your filters or refresh.
+                      </p>
+                    )}
+                  </>
                 );
               })()}
             {page === "Payments" && (
@@ -1194,6 +1320,15 @@ export function Centre({
                 <h3>Transaction history</h3>
                 <div className="row">
                   <select
+                    aria-label="Verification"
+                    value={verification}
+                    onChange={(e) => setVerification(e.target.value)}
+                  >
+                    <option value="">All verification states</option>
+                    <option value="true">Verified</option>
+                    <option value="false">Unverified</option>
+                  </select>
+                  <select
                     aria-label="Payment method"
                     value={method}
                     onChange={(e) => setMethod(e.target.value)}
@@ -1218,6 +1353,7 @@ export function Centre({
                   open={go}
                   rows={payments.filter(
                     (p) =>
+                      (!verification || verification === String(p.Verified)) &&
                       (!method || method === p.Method) &&
                       (!paymentType || paymentType === p.Type),
                   )}

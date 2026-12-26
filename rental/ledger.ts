@@ -32,6 +32,7 @@ export function balance(o: Price & { payments: Payment[] }) {
   );
   const due = charge(o) - revenue,
     security = o.deposit - held;
+  const latest = o.payments.at(-1)?.type;
   return {
     revenue,
     held,
@@ -46,14 +47,20 @@ export function balance(o: Price & { payments: Payment[] }) {
         ? "Refund pending"
         : !revenue && !charge(o) && !o.deposit
           ? "No payment required"
-          : o.payments.at(-1)?.type === "Failed" && (due > 0 || security > 0)
-            ? "Payment failed"
-            : sum("Refund") && revenue === 0
-              ? "Refunded"
-              : due <= 0 && security <= 0
-                ? "Paid"
-                : revenue
-                  ? "Part paid"
-                  : "Unpaid",
+          : latest === "Processing" && (due > 0 || security > 0)
+            ? "Payment processing"
+            : latest === "Cancelled" && (due > 0 || security > 0)
+              ? "Payment cancelled"
+              : latest === "Failed" && (due > 0 || security > 0)
+                ? "Payment failed"
+                : sum("Refund") && revenue === 0
+                  ? "Refunded"
+                  : sum("Refund") && due > 0
+                    ? "Partially refunded"
+                    : due <= 0 && security <= 0
+                      ? "Paid"
+                      : revenue
+                        ? "Part paid"
+                        : "Unpaid",
   };
 }

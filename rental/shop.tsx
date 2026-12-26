@@ -265,13 +265,13 @@ function Slides({ d }: { d: Shop }) {
         <div className="kicker">Featured offers &nbsp; / &nbsp; 0{idx + 1}</div>
         <h2>{s.title}</h2>
         <p>
-          {s.copy
+          {(s.id === "6" && s.copy.includes("₹250/day")
+            ? "Check your dates for extra controllers. Monitors and games on enquiry."
+            : s.copy
+          )
             .replace("{daily}", money(p.plans[0].price))
             .replace("{week}", money(p.plans[6].price))
-            .replace(
-              "{average}",
-              money(Math.round(p.plans[6].price / 700) * 100),
-            )}
+            .replace("{average}", money(Math.round(p.plans[6].price / 7)))}
         </p>
         <a className="btn" href={s.url}>
           {s.cta} <ArrowRight size={18} />
@@ -562,7 +562,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                   <h2>Make your rental yours</h2>
                   {d.addons.map((a) => (
                     <p key={a.id}>
-                      {a.name} · {money(a.price)}/day, subject to availability
+                      {a.name} · Select dates to check price and availability
                     </p>
                   ))}
                   <p>

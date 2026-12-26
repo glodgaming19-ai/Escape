@@ -252,9 +252,13 @@ async function handle(req: NextRequest) {
                 entry.method === d.value.method?.trim() &&
                 entry.evidence === d.value.evidence?.trim() &&
                 (entry.verified === d.value.verified ||
-                  ["Failed", "Pending refund", "Refund reconciled"].includes(
-                    entry.type,
-                  )),
+                  [
+                    "Processing",
+                    "Cancelled",
+                    "Failed",
+                    "Pending refund",
+                    "Refund reconciled",
+                  ].includes(entry.type)),
               "This payment reference already has different details.",
             );
             return send({ ok: true, replayed: true });

@@ -559,3 +559,76 @@ test("private feedback validates scores and cannot change equipment or finances"
   assert.equal(s.requests[0].response, "Thanks");
   assert.equal(s.orders.length, 0);
 });
+
+test("noon across New Year, collection mismatch and unrelated waitlist dates", () => {
+  const s = setup(),
+    noon = ist("2026-12-29", "12:00");
+  Object.assign(s.config.settings, {
+    handoverTimes: "12:00,18:00",
+    collectionTimes: "12:00",
+  });
+  const input = { ...request, start: noon, days: 3, expected: 279900 };
+  assert.deepEqual(
+    calendar(s, input, now).dates.find((x) => x.date === "2026-12-29")?.times,
+    [noon],
+  );
+  createOrder(s, input, now);
+  assert.equal(s.orders[0].end, ist("2027-01-01", "12:00"));
+  s.config.inventory = [];
+  const w = {
+    topic: "Waitlist",
+    product: "PS5",
+    days: 1,
+    desired: "2026-12-29",
+    details: "Please notify",
+    name: "Tester",
+    email: "tester@example.test",
+  };
+  assert.throws(() => enquiry(s, w, noon + 1));
+  enquiry(s, { ...w, desired: "2026-12-30" }, noon + 1);
+  assert.equal(s.orders.length, 1);
+  assert.equal(s.requests[0].amount, 0);
+});
+test("order-linked feedback needs a private key, resists repeats and cannot be re-linked", () => {
+  const s = setup(),
+    access = createOrder(s, request, now);
+  const data = {
+    ...access,
+    topic: "Feedback",
+    rating: 5,
+    area: "Delivery",
+    details: "Clear instructions",
+  };
+  assert.throws(() => enquiry(s, { ...data, token: "invalid" }, now));
+  const receipt = enquiry(s, data, now);
+  assert.throws(() => enquiry(s, data, now + 10), /already received/);
+  assert.throws(() =>
+    adminChange(s, { op: "link", id: receipt.id, value: access.id }, now),
+  );
+  assert.equal(s.requests.length, 1);
+  assert.equal(s.orders[0].payments.length, 0);
+  assert.equal(tracking(s, s.orders[0]).requests[0].rating, 5);
+});
+test("manual attempts never release an unpaid rental or count as verified receipts", () => {
+  const s = setup(),
+    { id } = createOrder(s, request, now),
+    o = s.orders[0];
+  const act = (op: string, value: unknown) =>
+    adminChange(s, { op, id, value }, now);
+  act("verify", "phone");
+  act("transition", { status: "Approved" });
+  for (const type of ["Processing", "Failed", "Cancelled"]) {
+    act("payment", {
+      type,
+      amount: 99900,
+      method: "UPI",
+      reference: type,
+      evidence: "",
+      verified: true,
+    });
+    assert.equal(balance(o).revenue, 0);
+    assert.equal(balance(o).paid, false);
+    assert.equal(balance(o).status, "Payment " + type.toLowerCase());
+    assert.equal(o.payments.at(-1)?.verified, false);
+  }
+});

@@ -18,6 +18,7 @@ import {
   day,
   money,
   dateKey,
+  requestStatus,
   supportTopics,
   feedbackAreas,
   publicTopics,
@@ -25,6 +26,7 @@ import {
   ended,
 } from "./catalog";
 import { charge, balance, Price } from "./ledger";
+import { claimPaymentSilence } from "../components/arena-audio";
 import { Policies, useTime } from "./shop";
 type Access = { id: string; token: string };
 const link = (a: Access) => "/track#" + a.id + "." + a.token;
@@ -294,6 +296,9 @@ export function Rental({ d }: { d: Shop }) {
   const p = d.products.find((v) => v.id === id),
     s = d.settings,
     now = useTime();
+  useEffect(() => {
+    if (step === 6 && !access) return claimPaymentSilence();
+  }, [step, access]);
   const selection = {
     product: id,
     days,
@@ -632,7 +637,10 @@ export function Rental({ d }: { d: Shop }) {
               )}
               {d.addons.map((a) => (
                 <label key={a.id}>
-                  {a.name} · {money(a.price)}/day ·{" "}
+                  {a.name} ·{" "}
+                  {calendar?.extras[start]?.[a.id]
+                    ? money(a.price) + "/day · "
+                    : ""}
                   {calendar?.extras[start]?.[a.id] || 0} available
                   <select
                     disabled={!calendar?.extras[start]?.[a.id]}
@@ -928,7 +936,7 @@ export function Rental({ d }: { d: Shop }) {
                         alt={p.name}
                       />
                       <h3>
-                        {p.name} · {plan.name}
+                        {p.name} · {plan.name} · {days} × 24 hours
                       </h3>
                       <p>
                         {stamp(start)} → {stamp(start + day * days)} IST
@@ -1204,7 +1212,7 @@ export function Track({ initial }: { initial?: Access }) {
       <div>
         <h2>{o.topic}</h2>
         <p>
-          {o.id} · {o.status}
+          {o.id} · {requestStatus(o)}
         </p>
         <p>
           {o.response ||
@@ -1282,7 +1290,7 @@ export function Track({ initial }: { initial?: Access }) {
       </div>
       {o.requests.map((r: any) => (
         <div className="panel" key={r.id}>
-          {r.topic} · {r.status} {r.amount ? money(r.amount) : ""}
+          {r.topic} · {requestStatus(r)} {r.amount ? money(r.amount) : ""}
           <p>{r.response}</p>
         </div>
       ))}
