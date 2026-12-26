@@ -91,7 +91,8 @@ export function alerts(s: State, now: number) {
       i = stages.indexOf(o.status);
     const add = (text: string) => a.push({ id: o.id, text });
     if (i === 0 || i === 1) add("Approval pending");
-    if (i >= 2 && i < 7 && !b.paid) add("Payment verification required");
+    if (b.pending) add("Refund pending • " + money(b.pending));
+    else if (i >= 2 && i < 7 && !b.paid) add("Payment verification required");
     if (i >= 4 && i < 7 && o.start - now < day) add("Delivery due");
     if (i >= 7 && i <= 10 && o.end - now < day)
       add(o.end < now ? "Return overdue" : "Collection due");

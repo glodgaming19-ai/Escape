@@ -1,3 +1,4 @@
+import { siteOrigin } from "../lib/site";
 import { policyPaths } from "../rental/catalog";
 export default function sitemap() {
   return [
@@ -7,10 +8,12 @@ export default function sitemap() {
     "addons",
     "offers",
     "guide",
+    "faq",
     "contact",
+    "feedback",
     "policies",
     ...policyPaths,
   ].map((p) => ({
-    url: (process.env.SITE_URL || "https://www.glodcore.in") + "/" + p,
+    url: siteOrigin() + "/" + p,
   }));
 }

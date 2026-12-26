@@ -13,7 +13,7 @@ export const emailPreviews = {
   test: "Administrator test",
 } as const;
 export type EmailPreview = keyof typeof emailPreviews;
-const origin = "https://escape.glodcore.in";
+const origin = "https://www.glodcore.in";
 const sample: EmailBooking = {
   name: "Aarav Demo",
   reference: "ESC-SAMPLE-1042",

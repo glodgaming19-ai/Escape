@@ -32,20 +32,35 @@ import {
   stamp,
   active,
 } from "./catalog";
+import { Vitals } from "./vitals";
 import { ArenaAudio } from "../components/arena-audio";
 import { playArenaSound } from "../lib/arena-sound";
-import { Rental, Support, Track } from "./checkout";
+import dynamic from "next/dynamic";
+const Rental = dynamic(() => import("./checkout").then((m) => m.Rental), {
+  loading: () => <div className="skeleton" aria-label="Loading rental plans" />,
+});
+const Support = dynamic(() => import("./checkout").then((m) => m.Support));
+const Track = dynamic(() => import("./checkout").then((m) => m.Track), {
+  loading: () => (
+    <div className="skeleton" aria-label="Loading order history" />
+  ),
+});
 const nav = [
   ["/", "Home"],
-  ["/rentals", "Rentals"],
-  ["/plans", "Rental Plans"],
+  ["/rentals", "Explore"],
   ["/offers", "Offers"],
-  ["/addons", "Add-ons"],
+
   ["/guide", "How It Works"],
   ["/track", "Track Order"],
   ["/contact", "Contact"],
 ];
-function Header({ page }: { page: string }) {
+function accepting(d: Shop) {
+  const s = d.settings;
+  return Boolean(d.online && !s.paused && !s.maintenance && s.gtaVerified &&
+    s.deliveryEnabled && s.policiesApproved && (s.manualFallback || d.automatic) &&
+    d.products.length);
+}
+function Header({ page, ready }: { page: string; ready: boolean }) {
   const [open, set] = useState(false);
   return (
     <header>
@@ -70,8 +85,8 @@ function Header({ page }: { page: string }) {
         </nav>
         <div className="row">
           <ArenaAudio />
-          <a className="btn small" href="/rent">
-            Rent Now <ArrowUpRight size={16} />
+          <a className="btn small" href={ready ? "/rent" : "/plans"}>
+            {ready ? "Rent Now" : "Plans"} <ArrowUpRight size={16} />
           </a>
           <button
             className="hamb icon"
@@ -102,7 +117,7 @@ function campaignDates(d: Shop) {
       day: "numeric",
       month: "short",
     });
-  return fmt(d.settings.opens) + " – " + fmt(d.settings.closes);
+  return fmt(d.settings.earliest) + " – " + fmt(d.settings.latestReturn);
 }
 function Countdown({ d }: { d: Shop }) {
   const time = useTime(),
@@ -113,10 +128,12 @@ function Countdown({ d }: { d: Shop }) {
     <div className="clock">
       {time >= end ? (
         "Reservations closed"
-      ) : time >= start && d.settings.paused ? (
-        <a href="/contact?topic=Waitlist">
-          Reservations paused · Join waitlist
-        </a>
+      ) : d.settings.paused ||
+        (!d.settings.manualFallback && !d.automatic) ||
+        !d.settings.gtaVerified ||
+        !d.settings.deliveryEnabled ||
+        !d.settings.policiesApproved ? (
+        <a href="/contact">Reservations paused · Contact us</a>
       ) : (
         <>
           <span>
@@ -170,17 +187,33 @@ function Hero({ d }: { d: Shop }) {
             {campaignDates(d)}
           </div>
           <h1>
-            {w.headline === "DON'T BUY IT. RENT IT. GAME ON." ? (
+            {d.settings.gtaVerified && p?.id === "PS5" ? (
               <>
-                DON’T BUY IT.
+                PS5 + GTA VI
                 <br />
-                <em>RENT IT.</em> GAME ON.
+                <em>RENTAL BUNDLE</em>
+              </>
+            ) : [
+                "DON'T BUY IT. RENT IT. GAME ON.",
+                "YOUR NEXT GAMING UPGRADE. DELIVERED.",
+              ].includes(w.headline) ? (
+              <>
+                YOUR NEXT
+                <br />
+                GAMING UPGRADE.
+                <br />
+                <em>DELIVERED.</em>
               </>
             ) : (
               w.headline
             )}
           </h1>
-          <p>{w.intro}</p>
+          <p>
+            {w.intro ===
+            "Experience next-generation gaming from the comfort of your home. Rent a PS5 with flexible packages and free doorstep delivery."
+              ? "Free delivery and collection in eligible Pune areas. Each rental day gives you a full 24 hours."
+              : w.intro}
+          </p>
           {p && (
             <div className="from">
               {p.id} rentals from <strong>{money(p.plans[0].price)}</strong>
@@ -188,11 +221,11 @@ function Hero({ d }: { d: Shop }) {
             </div>
           )}
           <div className="row actions">
-            <a className="btn" href="/rent">
-              Rent Your PS5 <ArrowRight size={19} />
+            <a className="btn" href={accepting(d) ? "/rent" : "/plans"}>
+              {accepting(d) ? "Rent Your PS5" : "View rental plans"} <ArrowRight size={19} />
             </a>
             <a className="btn ghost" href="#plans">
-              Explore Rental Plans
+              Explore the kit
             </a>
           </div>
         </div>
@@ -231,6 +264,7 @@ function Slides({ d }: { d: Shop }) {
         There are no active offers. <a href="/plans">See rental plans</a>
       </p>
     );
+  const redirect = !accepting(d) && /^\/(rent|book|booking|payment)([?#/]|$)/.test(s.url);
   return (
     <div
       className="slide panel"
@@ -248,16 +282,19 @@ function Slides({ d }: { d: Shop }) {
         <div className="kicker">Featured offers &nbsp; / &nbsp; 0{idx + 1}</div>
         <h2>{s.title}</h2>
         <p>
-          {s.copy
+          {(s.id === "2" && s.copy === "28 December – 5 January"
+            ? "Rental dates · {window}"
+            : s.id === "6" && s.copy.includes("₹250/day")
+              ? "Check your dates for extra controllers. Monitors and games on enquiry."
+              : s.copy
+          )
+            .replace("{window}", campaignDates(d))
             .replace("{daily}", money(p.plans[0].price))
             .replace("{week}", money(p.plans[6].price))
-            .replace(
-              "{average}",
-              money(Math.round(p.plans[6].price / 700) * 100),
-            )}
+            .replace("{average}", money(Math.round(p.plans[6].price / 7)))}
         </p>
-        <a className="btn" href={s.url}>
-          {s.cta} <ArrowRight size={18} />
+        <a className="btn" href={redirect ? "/plans" : s.url}>
+          {redirect ? "View plans" : s.cta} <ArrowRight size={18} />
         </a>
         <div className="row controls">
           <button
@@ -389,6 +426,7 @@ function Section({
 }
 export function Store({ data: d, page }: { data: Shop; page: string }) {
   const [sticky, setSticky] = useState(false);
+  const ready = accepting(d);
   const home = page === "home",
     w = d.website,
     ig = "https://www.instagram.com/" + w.instagram + "/";
@@ -418,14 +456,24 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
   }, []);
   return (
     <div
+      data-release="v21-public"
       onClick={(e) => {
         if ((e.target as Element).closest("button,a")) playArenaSound("tap");
       }}
     >
-      <Header page={page} />
+      <Vitals />
+      <Header page={page} ready={ready} />
       {w.announcement && <div className="notice">{w.announcement}</div>}
       {d.settings.maintenance &&
-      !["track", "contact", "policies", ...policyPaths].includes(page) ? (
+      ![
+        "track",
+        "confirmation",
+        "payment",
+        "contact",
+        "feedback",
+        "policies",
+        ...policyPaths,
+      ].includes(page) ? (
         <main className="shell">
           <h1>Rentals are paused</h1>
           <a href="/track">Track an existing order</a>
@@ -460,64 +508,84 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             </>
           )}
           <main className="shell stack">
-            {["home", "rentals", "plans", "rent"].includes(page) && (
-              <Rental d={d} page={page} />
-            )}
-            {(home || page === "offers") && <Slides d={d} />}
-            {(home || page === "rentals") && (
-              <>
-                <Section label="Inside the box" title="Ready to connect">
-                  <div className="grid">
-                    {[
-                      [Gamepad2, "Your console", d.products[0]?.specs],
-                      [PackageCheck, "Your games", d.products[0]?.conditions],
-                      [
-                        Truck,
-                        "Your doorstep",
-                        "Pick a handover time. We collect the kit at the agreed end of your rental.",
-                      ],
-                    ].map(
-                      ([Icon, a, b]: any) =>
-                        b && (
-                          <article className="panel" key={a}>
-                            <Icon />
-                            <h3>{a}</h3>
-                            <p>{b}</p>
-                          </article>
-                        ),
-                    )}
-                  </div>
-                </Section>
-                <Checker d={d} />
-              </>
-            )}
-            {(home || page === "addons") && (
-              <section className="split panel">
-                <img
-                  loading="lazy"
-                  src="/promo6.webp"
-                  alt="Two DualSense controllers"
-                />
-                <div>
-                  <div className="kicker">Accessories & games</div>
-                  <h2>Make your rental yours</h2>
-                  {d.addons.map((a) => (
-                    <p key={a.id}>
-                      {a.name} · {money(a.price)}/day, subject to availability
-                    </p>
-                  ))}
-                  <p>
-                    Ask about extra controllers, game titles and custom bundles.
-                    We’ll check availability before quoting.
-                  </p>
-                  <a
-                    className="btn ghost"
-                    href="/contact?topic=Game%20or%20accessory"
-                  >
-                    Request a quote <ArrowUpRight size={18} />
-                  </a>
+            {!ready && ["rent", "plans", "rentals"].includes(page) && (
+              <section className="panel end" data-booking="paused">
+                <div className="kicker">Escape Gaming Arena · Pune</div>
+                <h2>Reservations are paused</h2>
+                <p>Browse rental plans or ask us when bookings will open. No payment is required.</p>
+                <div className="row actions">
+                  <a className="btn" href="/contact">Contact Escape <ArrowRight size={18} /></a>
+                  <a href="/track">Track an existing order</a>
                 </div>
               </section>
+            )}
+            {page === "rent" && ready && <Rental d={d} />}
+            {(home || page === "offers") && <Slides d={d} />}
+            {(home || page === "rentals" || page === "plans") && (
+              <>
+                <section id="plans" className="showcase stack">
+                  {d.products.map((p) => (
+                    <div className="split" key={p.id}>
+                      <img
+                        loading="lazy"
+                        src={split(p.images)[0]}
+                        alt={p.name}
+                      />
+                      <div>
+                        <div className="kicker">Inside the box</div>
+                        <h2>{p.name}</h2>
+                        <p>{p.specs}</p>
+                        <p>{p.conditions}</p>
+                        <div
+                          className="prices"
+                          style={
+                            page === "plans"
+                              ? {
+                                  display: "grid",
+                                  gridTemplateColumns:
+                                    "repeat(auto-fit,minmax(min(140px,100%),1fr))",
+                                }
+                              : undefined
+                          }
+                        >
+                          {p.plans.slice(0, d.settings.maxDays).map(
+                            (plan, i) =>
+                              (page === "plans" ||
+                                [0, 2, d.settings.maxDays - 1].includes(i)) && (
+                                <a
+                                  key={i}
+                                  href={
+                                    !ready ? "/contact" : "/rent?product=" + p.id + "&days=" + (i + 1)
+                                  }
+                                >
+                                  {i + 1} {i ? "days" : "day"}
+                                  <strong>{money(plan.price)}</strong>
+                                  {page === "plans" && (
+                                    <small>
+                                      {money(Math.round(plan.price / (i + 1)))}
+                                      /day
+                                      {p.plans[0].price * (i + 1) >
+                                        plan.price &&
+                                        " · Save " +
+                                          money(
+                                            p.plans[0].price * (i + 1) -
+                                              plan.price,
+                                          )}
+                                    </small>
+                                  )}
+                                </a>
+                              ),
+                          )}
+                        </div>
+                        <a className="btn" href={ready ? "/rent?product=" + p.id : "/contact"}>
+                          {ready ? "Choose this kit" : "Ask about this kit"} <ArrowRight size={18} />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+                {ready && <Checker d={d} />}
+              </>
             )}
             {(home || page === "guide") && (
               <>
@@ -535,7 +603,9 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                           {
                             [
                               "Select dates and add-ons. Check your area and submit a request.",
-                              "We review availability and verify contact details. Follow the payment instructions in Track Order after approval.",
+                              d.automatic
+                                ? "Pay the quoted total through UPI. Track Order shows confirmation once the payment is verified."
+                                : "We review availability and verify contact details. Follow the payment instructions in Track Order after approval.",
                               "Check the equipment with our team and show your private handover pass. We collect the kit when your rental ends.",
                             ][i]
                           }
@@ -544,14 +614,48 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                     ))}
                   </div>
                 </Section>
-                <Section label="Equipment care" title="Checked at both ends">
+              </>
+            )}
+            {(home || page === "addons") && (
+              <section className="split panel">
+                <img
+                  loading="lazy"
+                  src="/promo6.webp"
+                  alt="Two DualSense controllers"
+                />
+                <div>
+                  <div className="kicker">Accessories & games</div>
+                  <h2>Make your rental yours</h2>
+                  {d.addons.map((a) => (
+                    <p key={a.id}>
+                      {a.name} · Select dates to check price and availability
+                    </p>
+                  ))}
                   <p>
-                    We document console and controller function, cables,
-                    included games and existing marks before delivery. At
-                    collection we compare the same checklist. Normal wear is
-                    excluded from damage charges.
+                    Ask about extra controllers, monitors, game titles and
+                    custom bundles. We’ll check availability before quoting.
                   </p>
-                </Section>
+                  <a
+                    className="btn ghost"
+                    href="/contact?topic=Game%20or%20accessory"
+                  >
+                    Request a quote <ArrowUpRight size={18} />
+                  </a>
+                </div>
+              </section>
+            )}
+            {(home || page === "guide" || page === "faq") && (
+              <>
+                {page === "guide" && (
+                  <Section label="Equipment care" title="Checked at both ends">
+                    <p>
+                      We document console and controller function, cables,
+                      included games and existing marks before delivery. At
+                      collection we compare the same checklist. Normal wear is
+                      excluded from damage charges.
+                    </p>
+                  </Section>
+                )}
                 <Section
                   label="Need to know"
                   title="Frequently asked questions"
@@ -568,11 +672,37 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                 </Section>
               </>
             )}
-            {page === "track" && <Track />}
+            {["track", "confirmation", "payment"].includes(page) && <Track />}
+            {page === "feedback" && (
+              <section className="feedbackPage">
+                <div className="stack">
+                  <div className="kicker">Escape • Player feedback</div>
+                  <h1>How did we do?</h1>
+                  <p>
+                    Tell us about your rental or a part of the website you’d
+                    like us to improve. Your comments stay private.
+                  </p>
+                  <a href="/track">
+                    Track an order or share rental feedback{" "}
+                    <ArrowUpRight size={16} />
+                  </a>
+                  <a href="/contact">
+                    Contact support <ArrowUpRight size={16} />
+                  </a>
+                </div>
+                <Support feedbackOnly />
+              </section>
+            )}
             {page === "contact" && (
               <Section label="Pune, Maharashtra" title="Talk to Escape">
                 <p>
                   {w.contact} <a href={ig}>@{w.instagram}</a>
+                </p>
+                <p>
+                  Have a suggestion?{" "}
+                  <a href="/feedback">
+                    Share feedback <ArrowUpRight size={16} />
+                  </a>
                 </p>
                 <Support />
               </Section>
@@ -580,11 +710,18 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             {["policies", ...policyPaths].includes(page) && (
               <Policies d={d} index={policyPaths.indexOf(page)} />
             )}
-            {!["track", "contact", "rent"].includes(page) && (
+            {![
+              "track",
+              "confirmation",
+              "payment",
+              "contact",
+              "feedback",
+              "rent",
+            ].includes(page) && (
               <div className="end panel">
-                <h2>Ready to play?</h2>
-                <a className="btn" href="/rent">
-                  Rent Now <ArrowRight />
+                <h2>{ready ? "Ready to play?" : "Questions about rentals?"}</h2>
+                <a className="btn" href={ready ? "/rent" : "/contact"}>
+                  {ready ? "Rent Now" : "Contact Escape"} <ArrowRight />
                 </a>
               </div>
             )}
@@ -597,14 +734,24 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
           <p>Escape Gaming Arena · Pune, Maharashtra</p>
           <a href="/policies">Rental policies</a>
           <a href="/contact">Support</a>
+          <a href="/feedback">Feedback</a>
           <a href={ig}>
             <Instagram size={16} /> @{w.instagram}
           </a>
         </div>
       </footer>
-      {sticky &&
+      {sticky && ready &&
         !d.settings.maintenance &&
-        !["track", "contact", "rent", "plans", "rentals"].includes(page) && (
+        ![
+          "track",
+          "confirmation",
+          "payment",
+          "contact",
+          "feedback",
+          "rent",
+          "plans",
+          "rentals",
+        ].includes(page) && (
           <a className="btn sticky" href="/rent">
             Rent Now <ArrowRight />
           </a>

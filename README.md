@@ -1,10 +1,12 @@
-# Escape Gaming Arena V2
+# Escape Gaming Arena V2.1
+
+[Glodcore release and Supabase checks](docs/domain-rollout.md)
 
 Doorstep console rentals in Pune on Next.js, Supabase and Vercel. Prices and financial records use integer paise. All rental dates use Asia/Kolkata. Live payment processing is disabled. No gateway keys are needed.
 
 ## Run locally
 
-Use Node 22.18 or newer. Run `npm ci`, `npm test`, `npm run build` and `npm run dev`. Open http://127.0.0.1:3000. Without Supabase variables the development server runs PostgreSQL through PGlite. After the first database request the local-only admin password is in `.escape-local/admin-password.txt`. Use the development identity defined in `lib/local-data.ts`. Local files are git-ignored. Development never sends email.
+Use Node 22.18 or newer. Run `npm ci`, `npm test`, `npm run build` and `npm run dev`. Open http://127.0.0.1:3000. Without Supabase variables the development server runs PostgreSQL through PGlite. Set `ESCAPE_DEV_PASSWORD` in your development shell to a unique value of at least 12 characters to enable the local identity defined in `lib/local-data.ts`. The previous local password file is ignored. See [V2.1 rollout](docs/rental-operations.md) for staff setup and recovery. Local files are git-ignored. Development never sends email.
 
 ## Upgrade an existing installation
 

@@ -1,12 +1,12 @@
+import { siteOrigin } from "../lib/site";
 import type { MetadataRoute } from "next";
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: "*",
       allow: "/",
-      disallow: ["/admin", "/track", "/api/"],
+      disallow: ["/admin", "/track", "/payment", "/confirmation", "/api/"],
     },
-    sitemap:
-      (process.env.SITE_URL || "https://www.glodcore.in") + "/sitemap.xml",
+    sitemap: siteOrigin() + "/sitemap.xml",
   };
 }

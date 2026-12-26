@@ -1,0 +1,32 @@
+name: Rental checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+      CHROME_BIN: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:browser
+      - run: npm run build
+      - name: Check production routes and staff redirect
+        run: |
+          SITE_URL=http://127.0.0.1:3399 node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3399 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3399/ -o /dev/null
+          node tests/rental-health.mjs
+          node tests/release-paused.mjs

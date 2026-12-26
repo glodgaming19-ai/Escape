@@ -28,7 +28,7 @@ test("own HTTPS host is accepted even when Next constructs an internal URL", () 
     headers: new Headers({ origin, host }),
     nextUrl: new URL("http://localhost:3000/api/admin"),
   });
-  for (const host of ["escape.glodcore.in", "www.glodcore.in"]) {
+  for (const host of ["glodcore.in", "www.glodcore.in"]) {
     assert.equal(allowedOrigin(request("https://" + host, host), true), true);
     assert.equal(
       allowedOrigin(request("https://other.example", host), true),
@@ -37,7 +37,7 @@ test("own HTTPS host is accepted even when Next constructs an internal URL", () 
   }
   assert.equal(
     allowedOrigin(
-      request("https://www.glodcore.in", "escape.glodcore.in"),
+      request("https://www.glodcore.in", "glodcore.in"),
       true,
     ),
     false,

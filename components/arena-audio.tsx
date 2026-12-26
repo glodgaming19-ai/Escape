@@ -133,7 +133,14 @@ export function ArenaAudio({ music = true }: { music?: boolean }) {
         {effects || playing ? <Volume2 size={18} /> : <VolumeX size={18} />}
       </summary>
       <div className="audio-panel">
-        <strong>Audio</strong>
+        <div className="between">
+          <strong>After Hours</strong>
+          <span className={"meter " + (playing ? "playing" : "")} aria-hidden>
+            {[0, 1, 2, 3, 4].map((i) => (
+              <i key={i} style={{ animationDelay: -i * 0.23 + "s" }} />
+            ))}
+          </span>
+        </div>
         <label className="check">
           <input
             type="checkbox"
@@ -173,7 +180,7 @@ export function ArenaAudio({ music = true }: { music?: boolean }) {
               onClick={() => void toggleMusic()}
             >
               {playing
-                ? "Mute soundtrack"
+                ? "Pause soundtrack"
                 : resume
                   ? "Resume soundtrack"
                   : "Play soundtrack"}

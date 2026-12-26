@@ -1,3 +1,4 @@
+import { productionSite } from "./site";
 import { ist, money } from "./content";
 import { paymentStatus } from "./payment-display";
 import type { PaymentEvidence } from "./booking-finance";
@@ -15,7 +16,7 @@ type Message = {
   privacy: string;
 };
 const brand = "Escape Gaming Arena";
-const fallback = "https://escape.glodcore.in";
+const fallback = productionSite;
 const encode = (value: string) =>
   value.replace(
     /[&<>"']/g,

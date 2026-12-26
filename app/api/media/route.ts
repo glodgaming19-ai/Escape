@@ -1,3 +1,4 @@
+import { traced } from "../../../rental/monitor";
 import { NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { admin } from "../../../lib/admin";
@@ -8,7 +9,9 @@ import sharp from "sharp";
 
 import { logAction } from "../../../rental/store";
 import { folder, readMedia } from "../../../rental/media";
-export async function POST(req: NextRequest) {
+async function handle(req: NextRequest) {
+  if (Number(req.headers.get("content-length")) > 4300000)
+    return Response.json({ error: "Request too large." }, { status: 413 });
   const user = await admin();
   if (!user || !allowedOrigin(req, true))
     return new Response(null, { status: 403 });
@@ -51,3 +54,5 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   return readMedia(req.nextUrl.searchParams.get("id"), true);
 }
+
+export const POST = traced("media", handle);

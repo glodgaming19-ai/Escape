@@ -132,7 +132,7 @@ export function Footer({ config }: { config: typeof settings }) {
             <Phone size={15} /> Call {contactPhoneLabel(config.contactPhone)}
           </a>
           <a href={config.instagram}>
-            <Instagram size={15} /> @itz._gg_
+            <Instagram size={15} /> @escapearena.in
           </a>
         </div>
         <div>

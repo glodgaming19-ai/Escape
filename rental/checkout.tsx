@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, FormEvent } from "react";
+import { useState, useEffect, useRef, FormEvent } from "react";
 import {
   ArrowRight,
   Check,
@@ -12,18 +12,22 @@ import {
 import {
   api,
   Shop,
-  active,
   stamp,
   ist,
   split,
   day,
   money,
   dateKey,
+  requestStatus,
   supportTopics,
+  feedbackAreas,
+  publicTopics,
   stages,
   ended,
 } from "./catalog";
 import { charge, balance, Price } from "./ledger";
+import { claimPaymentSilence } from "../components/arena-audio";
+import { Upi } from "./upi";
 import { Policies, useTime } from "./shop";
 type Access = { id: string; token: string };
 const link = (a: Access) => "/track#" + a.id + "." + a.token;
@@ -58,20 +62,41 @@ function PrivateLink({ access }: { access: Access }) {
           <Copy size={16} />
           {copied ? "Copied" : "Copy link"}
         </button>
-        <a href={link(access)}>Track Order ↗</a>
+        <a href={link(access)}>
+          {access.id.startsWith("ESC-ASK-") ? "Track reply ↗" : "Track Order ↗"}
+        </a>
       </div>
     </article>
   );
 }
-export function Support({ access }: { access?: Access }) {
-  const [topic, set] = useState(access ? "Support" : supportTopics[0]),
+export function Support({
+  access,
+  waiting,
+  feedbackOnly = false,
+}: {
+  feedbackOnly?: boolean;
+  access?: Access;
+  waiting?: { product: string; days: number; dates: string[] };
+}) {
+  const [topic, set] = useState(
+      feedbackOnly ? "Feedback" : waiting ? "Waitlist" : "Support",
+    ),
     [msg, show] = useState(""),
     [result, save] = useState<Access>(),
     [busy, wait] = useState(false);
   useEffect(() => {
     const t = new URLSearchParams(location.search).get("topic");
-    if (!access && t && supportTopics.slice(0, 4).includes(t)) set(t);
+    if (
+      !feedbackOnly &&
+      !waiting &&
+      !access &&
+      t &&
+      t !== "Waitlist" &&
+      publicTopics.includes(t)
+    )
+      set(t);
   }, [access]);
+  const feedback = topic === "Feedback";
   async function send(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     wait(true);
@@ -81,15 +106,19 @@ export function Support({ access }: { access?: Access }) {
       const r = await api("ask", {
         ...Object.fromEntries(form),
         ...access,
+        ...(feedback ? { rating: Number(form.get("rating")) } : {}),
         topic,
-        days: Number(form.get("days") || 1),
+        days: waiting?.days || Number(form.get("days") || 1),
+        product: waiting?.product,
       });
       save(r);
       show(
-        "Request sent. " +
-          (topic === "Extension"
-            ? "Additional charge on approval • " + money(r.amount)
-            : "Check your private link for updates."),
+        feedback
+          ? "Thanks for your feedback. Save the link below to see our reply."
+          : "Request sent. " +
+              (topic === "Extension"
+                ? "Additional charge on approval • " + money(r.amount)
+                : "Check your private link for updates."),
       );
     } catch (e) {
       show((e as Error).message);
@@ -103,15 +132,63 @@ export function Support({ access }: { access?: Access }) {
       <PrivateLink access={access || result} />
     </>
   ) : (
-    <form className="panel stack" onSubmit={send}>
-      <label>
-        What do you need?
-        <select value={topic} onChange={(e) => set(e.target.value)}>
-          {supportTopics.slice(0, access ? undefined : 4).map((v) => (
-            <option key={v}>{v}</option>
-          ))}
-        </select>
-      </label>
+    <form method="post" className="panel stack" onSubmit={send}>
+      {feedbackOnly ? null : waiting ? (
+        <label>
+          Request availability • {waiting.days} days
+          <select name="desired" required>
+            {waiting.dates.map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+          <small>
+            We’ll contact you if stock opens up. This does not reserve
+            equipment.
+          </small>
+        </label>
+      ) : (
+        <label>
+          What do you need?
+          <select value={topic} onChange={(e) => set(e.target.value)}>
+            {(access ? supportTopics : publicTopics)
+              .filter((v) => v !== "Waitlist")
+              .map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+          </select>
+        </label>
+      )}
+      {feedback && (
+        <>
+          <fieldset className="score">
+            <legend>How was your experience?</legend>
+            <div>
+              {["Poor", "Fair", "Okay", "Good", "Excellent"].map((label, i) => (
+                <label key={label}>
+                  <input type="radio" required name="rating" value={i + 1} />
+                  <span>{i + 1}</span>
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label>
+            What’s this about?
+            <select name="area" required defaultValue="">
+              <option disabled value="">
+                Choose a topic
+              </option>
+              {feedbackAreas.map((a) => (
+                <option key={a}>{a}</option>
+              ))}
+            </select>
+          </label>
+          <small>
+            Only you and authorised staff can read this through Escape. Keep
+            your tracking link private.
+          </small>
+        </>
+      )}
       {!access && (
         <div className="two">
           <label>
@@ -131,7 +208,9 @@ export function Support({ access }: { access?: Access }) {
         </label>
       )}
       <label>
-        Request details and preferred dates
+        {feedback
+          ? "What worked well or could be better?"
+          : "Request details and preferred dates"}
         <textarea
           name="details"
           required
@@ -141,7 +220,7 @@ export function Support({ access }: { access?: Access }) {
         />
       </label>
       <button className="btn" disabled={busy}>
-        Send enquiry <ArrowRight size={16} />
+        {feedback ? "Send feedback" : "Send enquiry"} <ArrowRight size={16} />
       </button>
       <span role="alert">{msg}</span>
     </form>
@@ -168,8 +247,35 @@ export function Breakdown({ q }: { q: Price }) {
     </div>
   );
 }
-type Slot = { date: string; times: number[]; reserved: boolean };
-export function Rental({ d, page }: { d: Shop; page: string }) {
+type Slot = {
+  date: string;
+  times: number[];
+  reserved: boolean;
+  status: string;
+  outside: boolean;
+};
+export function Rental({ d }: { d: Shop }) {
+  const [monitor, requestMonitor] = useState(false),
+    [games, requestGames] = useState("");
+  const stages = [
+    "Product",
+    "Rental plan",
+    "Handover",
+    "Add-ons",
+    "Details",
+    "Review",
+    "Payment",
+    "Confirmation",
+  ];
+  const sending = useRef(false);
+  const lastSubmission = useRef({ fingerprint: "", key: "" });
+  const [reload, retry] = useState(0);
+  const [recoverable, canRecover] = useState(false);
+  useEffect(() => {
+    try {
+      canRecover(!!sessionStorage.getItem("escape-active"));
+    } catch {}
+  }, []);
   const [id, product] = useState(d.products[0]?.id),
     [days, choose] = useState(Math.min(3, d.settings.maxDays)),
     [img, setImg] = useState(0),
@@ -177,7 +283,15 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
     [counts, count] = useState<Record<string, number>>({}),
     [code, type] = useState(""),
     [coupon, apply] = useState(""),
-    [calendar, load] = useState<{ dates: Slot[]; quote: Price }>(),
+    [calendar, load] = useState<{
+      automatic?: boolean;
+      closed: string;
+      dates: Slot[];
+      quote: Price;
+      extras: Record<number, Record<string, number>>;
+      reason: string;
+      waitlist: boolean;
+    }>(),
     [start, select] = useState(0),
     [date, setDate] = useState(""),
     [msg, show] = useState(""),
@@ -190,9 +304,10 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
   const [customer, edit] = useState<Record<string, string>>({});
   const p = d.products.find((v) => v.id === id),
     s = d.settings,
-    now = useTime(),
-    checkout = page === "rent",
-    short = page === "home";
+    now = useTime();
+  useEffect(() => {
+    if (step === 6 && !access) return claimPaymentSilence();
+  }, [step, access]);
   const selection = {
     product: id,
     days,
@@ -201,7 +316,7 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
       .map(([id, count]) => ({ id, count })),
     coupon,
   };
-  const query = JSON.stringify(selection);
+  const query = JSON.stringify({ product: id, days, coupon });
   useEffect(() => {
     const args = new URLSearchParams(location.search);
     if (d.products.some((x) => x.id === args.get("product")))
@@ -214,38 +329,62 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
     );
   }, [d.products, s.maxDays]);
   useEffect(() => {
-    if (!d.online || !id || short) return;
+    if (!d.online || !id || access) return;
+    const controller = new AbortController();
     let live = true;
     load(undefined);
     fail("");
-    select(0);
-    setDate("");
-    api("calendar", JSON.parse(query))
+    api("calendar", JSON.parse(query), controller.signal)
       .then((r) => {
-        if (live) load(r);
+        if (!live) return;
+        load(r);
+        const first = r.dates.find((v: Slot) => v.times.length);
+        if (first && !start && !date) pick(first.date.slice(0, 7));
+        if (start && !r.dates.some((v: Slot) => v.times.includes(start))) {
+          select(0);
+          setDate("");
+          count({});
+          go(2);
+          show(r.closed || "Availability changed. Choose a new handover.");
+        }
       })
       .catch((e) => {
         if (live) fail(e.message);
       });
     return () => {
+      controller.abort();
       live = false;
     };
-  }, [query, d.online, id, short]);
+  }, [query, d.online, id, access, reload]);
+  // Recheck closed campaigns and held stock while the date picker is visible.
+  useEffect(() => {
+    if (step !== 2 || access || !d.online) return;
+    const update = () => {
+      if (!document.hidden) retry((v) => v + 1);
+    };
+    const timer = window.setInterval(update, 60000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [step, access, d.online]);
   if (!p)
     return (
       <div>
         <h2>New equipment coming soon</h2>
-        <a href="/contact?topic=Waitlist">Join the waitlist</a>
+        <a href="/contact">Contact us</a>
       </div>
     );
   if (access)
     return (
       <>
-        <div className="kicker">
-          <Check /> Request submitted
+        <div className="kicker confirmed">
+          <Check /> 8 / 8 · Request submitted
         </div>
-        <h2>Pending approval</h2>
-        <p>No payment was taken. Your rental is subject to approval.</p>
+        <h2>Rental request received</h2>
+        <b>{access.id}</b>
+        <p>Check your current approval and payment status below.</p>
         <PrivateLink access={access} />
         <Track initial={access} />
       </>
@@ -258,22 +397,19 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
     (v, a) => v + (counts[a.id] || 0) * a.price * days,
     0,
   );
-  const q = calendar?.quote || {
+  const q = {
     base: plan.price,
     extras,
     deposit: p.deposit,
-    discount: 0,
+    discount: calendar?.quote.discount || 0,
     games: 0,
   };
-  const available =
-    now &&
-    d.online &&
-    !s.paused &&
-    s.policiesApproved &&
-    s.deliveryEnabled &&
-    active(s.opens, s.closes, now);
+  const available = now && d.online && calendar && !calendar.closed;
   const dates = calendar?.dates.filter((x) => x.date.startsWith(month)) || [];
   const change = (n: number) => {
+    select(0);
+    setDate("");
+    count({});
     choose(n);
     save(false);
     show("");
@@ -281,14 +417,18 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
   const reset = (n: number) => {
     go(n);
     show("");
-    document.getElementById("plans")?.scrollIntoView();
+    requestAnimationFrame(() =>
+      document.getElementById("stepHeading")?.focus(),
+    );
   };
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (sending.current) return;
+    sending.current = true;
     show("");
     wait(true);
     try {
-      if (step === 1) {
+      if (step === 4) {
         if (!eligible) {
           const a = await api("area", {
             query: customer.locality,
@@ -299,10 +439,14 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
               "Delivery needs confirmation for this PIN and locality. Contact us for help.",
             );
           allow(true);
-        } else reset(2);
+        } else reset(5);
+      } else if (step === 5) {
+        reset(6);
       } else {
         const body = {
           ...selection,
+          monitor,
+          gamesRequested: games,
           customer,
           start,
           version: d.version,
@@ -310,13 +454,64 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
           adult: true,
           accepted: true,
         };
-        const r = await api("order", body);
+        const digest = Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(JSON.stringify(body)),
+            ),
+          ),
+        ).join("-");
+        const key = "escape-request-" + digest;
+        if (lastSubmission.current.fingerprint !== key) {
+          lastSubmission.current = {
+            fingerprint: key,
+            key: crypto.randomUUID(),
+          };
+          try {
+            const previous = sessionStorage.getItem(key);
+            if (previous) lastSubmission.current.key = previous;
+            else sessionStorage.setItem(key, lastSubmission.current.key);
+          } catch {
+            // The in-memory key still protects retries when storage is disabled.
+          }
+        }
+        const requestKey = lastSubmission.current.key;
+        if (calendar?.automatic)
+          try {
+            sessionStorage.setItem(
+              "escape-active",
+              JSON.stringify({ requestKey, key }),
+            );
+          } catch {}
+        const r = await api("order", {
+          ...body,
+          requestKey,
+          paymentMode: calendar?.automatic ? "automatic" : "manual",
+        });
+        if (calendar?.automatic) {
+          try {
+            sessionStorage.setItem(
+              "escape-active",
+              JSON.stringify({ requestKey, key, id: r.id }),
+            );
+          } catch {}
+          location.replace("/payment#" + r.id + "." + r.token);
+          return;
+        }
+        // The private fragment survives a refresh without entering server logs.
+        window.history.replaceState(
+          null,
+          "",
+          "/confirmation#" + r.id + "." + r.token,
+        );
         done(r);
         window.scrollTo(0, 0);
       }
     } catch (e) {
       show((e as Error).message);
     } finally {
+      sending.current = false;
       wait(false);
     }
   }
@@ -348,20 +543,33 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
     </div>
   );
   return (
-    <section id="plans">
-      <div className="kicker">
-        {checkout
-          ? "Rental request · Step " + (step + 1) + " / 3"
-          : "The rental collection"}
-      </div>
-      <h2>
-        {
-          ["Choose your escape", "Delivery & contact", "Review your rental"][
-            step
-          ]
-        }
+    <section id="plans" className="checkoutFlow">
+      {!step && recoverable && (
+        <a className="icon" href="/payment">
+          Resume or check previous payment ↗
+        </a>
+      )}
+      <ol className="progress">
+        {stages.map((name, i) => (
+          <li
+            key={name}
+            aria-current={step === i ? "step" : undefined}
+            className={i <= step ? "done" : ""}
+          >
+            {i + 1} {name}
+          </li>
+        ))}
+      </ol>
+      <h2 id="stepHeading" tabIndex={-1}>
+        {stages[step]}
       </h2>
-      <div className={"orderlayout " + (short ? "compact" : "")}>
+      {!!step && step < 4 && (
+        <button className="icon" onClick={() => reset(step - 1)}>
+          <ArrowLeft size={16} /> Back
+        </button>
+      )}
+      {msg && step < 4 && <p role="alert">{msg}</p>}
+      <div className="orderlayout">
         <div className="stack">
           {!step && (
             <>
@@ -371,6 +579,7 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
                   <select
                     value={id}
                     onChange={(e) => {
+                      change(days);
                       product(e.target.value);
                       count({});
                       setImg(0);
@@ -410,246 +619,334 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
                   <p>{p.description}</p>
                   <p>{p.specs}</p>
                   <p>{p.conditions}</p>
+                  <p>Free delivery and collection in eligible areas.</p>
+                  <strong>
+                    {calendar?.dates.some((t) => t.times.length)
+                      ? "Slots available for " + days + " days"
+                      : calendar?.reason ||
+                        error ||
+                        (d.online ? "Checking stock…" : "Availability offline")}
+                  </strong>
+                  <br />
                   <a href="/policies">Rental policies ↗</a>
                 </div>
               </div>
-              <div className="panel">
-                <div className="between">
-                  <h3>Rental duration</h3>
-                  <strong>
-                    {days} {days === 1 ? "day" : "days"}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min="1"
-                  max={s.maxDays}
-                  value={days}
-                  aria-label="Rental days"
-                  onChange={(e) => change(+e.target.value)}
-                />
-                <div className="plans">
-                  {p.plans.slice(0, s.maxDays).map((x, i) => (
-                    <button
-                      key={i}
-                      aria-pressed={days === i + 1}
-                      onClick={() => change(i + 1)}
-                    >
-                      <b>
-                        {i + 1} {i ? "days" : "day"}
-                      </b>
-                      <span>{x.name}</span>
-                      <strong>{money(x.price)}</strong>
-                      {i === 2 ? (
-                        <small>Recommended</small>
-                      ) : i === 6 &&
-                        p.plans.every(
-                          (a, j) => a.price / (j + 1) >= x.price / 7,
-                        ) ? (
-                        <small>Best value</small>
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {!short && (
-                <>
-                  <div className="panel stack">
-                    <h3>Make your rental yours</h3>
-                    {d.addons.map((a) => (
-                      <label key={a.id}>
-                        {a.name} · {money(a.price)}/day
-                        <select
-                          value={counts[a.id] || 0}
-                          onChange={(e) =>
-                            count({ ...counts, [a.id]: +e.target.value })
-                          }
-                        >
-                          {Array.from(
-                            {
-                              length:
-                                Math.max(
-                                  0,
-                                  a.quantity -
-                                    split(p.kit).filter((v) => v === a.kind)
-                                      .length,
-                                ) + 1,
-                            },
-                            (_, i) => (
-                              <option key={i} value={i}>
-                                {i} · {money(a.price * i * days)}
-                              </option>
-                            ),
-                          )}
-                        </select>
-                      </label>
-                    ))}
-                    <a href="/contact?topic=Game%20or%20accessory">
-                      Ask about games or accessories ↗
-                    </a>
-                    <div className="row">
-                      <input
-                        placeholder="Coupon code"
-                        aria-label="Coupon"
-                        value={code}
-                        onChange={(e) => type(e.target.value)}
-                      />
-                      <button className="btn ghost" onClick={() => apply(code)}>
-                        Apply
-                      </button>
-                      {coupon && (
-                        <button
-                          className="icon"
-                          onClick={() => {
-                            type("");
-                            apply("");
-                          }}
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="panel stack">
-                    <h3>Choose a handover date</h3>
-                    <p>
-                      One day is 24 hours. Delivery and collection times are in
-                      IST.
-                    </p>
-                    {!available && (
-                      <div className="notice">
-                        {!d.online
-                          ? "Availability is offline."
-                          : now < ist(s.opens)
-                            ? "Requests open " + s.opens
-                            : now >= ist(s.closes) + day
-                              ? "This campaign has ended."
-                              : "Requests are paused pending approval of service and equipment."}{" "}
-                        <a href="/contact?topic=Waitlist">Join waitlist</a>
-                      </div>
-                    )}
-                    {error ? (
-                      <p role="alert">{error}</p>
-                    ) : !calendar && d.online ? (
-                      <div className="skeleton" />
-                    ) : (
-                      calendar && (
-                        <>
-                          <select
-                            aria-label="Calendar month"
-                            value={month}
-                            onChange={(e) => {
-                              pick(e.target.value);
-                              select(0);
-                              setDate("");
-                            }}
-                          >
-                            {Array.from(
-                              new Set(
-                                calendar.dates.map((t) => t.date.slice(0, 7)),
-                              ),
-                            ).map((m) => (
-                              <option key={m} value={m}>
-                                {new Date(m + "-01").toLocaleString("en-IN", {
-                                  timeZone: "Asia/Kolkata",
-                                  month: "long",
-                                  year: "numeric",
-                                })}
-                              </option>
-                            ))}
-                          </select>
-                          <div className="calendar">
-                            {"SMTWTFS".split("").map((v, i) => (
-                              <small key={i}>{v}</small>
-                            ))}
-                            {Array.from(
-                              { length: new Date(month + "-01").getUTCDay() },
-                              (_, i) => (
-                                <span key={i} />
-                              ),
-                            )}
-                            {Array.from(
-                              {
-                                length: new Date(
-                                  Date.UTC(
-                                    +month.slice(0, 4),
-                                    +month.slice(-2),
-                                    0,
-                                  ),
-                                ).getUTCDate(),
-                              },
-                              (_, i) => {
-                                const key =
-                                    month +
-                                    "-" +
-                                    String(i + 1).padStart(2, "0"),
-                                  t = dates.find((a) => a.date === key);
-                                return (
-                                  <button
-                                    key={key}
-                                    title={key}
-                                    aria-pressed={date === key}
-                                    className={
-                                      start &&
-                                      key > date &&
-                                      key <= dateKey(start + days * day)
-                                        ? "selected"
-                                        : t?.reserved
-                                          ? "reserved"
-                                          : ""
-                                    }
-                                    disabled={!t?.times.length}
-                                    onClick={() => {
-                                      setDate(key);
-                                      select(0);
-                                    }}
-                                  >
-                                    {i + 1}
-                                  </button>
-                                );
-                              },
-                            )}
-                          </div>
-                          <small>
-                            White • Available &nbsp; Amber • Reserved &nbsp;
-                            Grey • Unavailable
-                          </small>
-                          <div className="row">
-                            {dates
-                              .find((x) => x.date === date)
-                              ?.times.map((t) => (
-                                <button
-                                  className="btn ghost"
-                                  key={t}
-                                  aria-pressed={t === start}
-                                  onClick={() => select(t)}
-                                >
-                                  {new Date(t).toLocaleTimeString("en-IN", {
-                                    timeZone: "Asia/Kolkata",
-                                    hour: "numeric",
-                                    minute: "2-digit",
-                                  })}
-                                </button>
-                              ))}
-                          </div>
-                          {!calendar.dates.some((t) => t.times.length) && (
-                            <p>
-                              No complete kits available for this duration.{" "}
-                              <a href="/contact?topic=Waitlist">
-                                Join waitlist
-                              </a>
-                            </p>
-                          )}
-                        </>
-                      )
-                    )}
-                  </div>
-                </>
-              )}
             </>
           )}
-          {step > 0 && (
-            <form className="panel stack" onSubmit={submit}>
+          {step === 1 && (
+            <div>
+              <div className="plans">
+                {p.plans.slice(0, s.maxDays).map((x, i) => (
+                  <button
+                    key={i}
+                    aria-pressed={days === i + 1}
+                    onClick={() => change(i + 1)}
+                  >
+                    <b>
+                      {i + 1} {i ? "days" : "day"}
+                    </b>
+                    <span>{money(Math.round(x.price / (i + 1)))}/day</span>
+                    <strong>{money(x.price)}</strong>
+                    <small>
+                      {p.plans[0].price * (i + 1) > x.price
+                        ? "Save " + money(p.plans[0].price * (i + 1) - x.price)
+                        : "Base rate"}
+                    </small>
+                    {i === 6 &&
+                    p.plans.every(
+                      (a, j) => a.price / (j + 1) >= x.price / 7,
+                    ) ? (
+                      <small>Best value</small>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {step === 3 && (
+            <div className="panel stack">
+              <img
+                className="extrasImage"
+                src="/campaign6.webp"
+                alt="Gaming monitor and DualSense controllers"
+              />
+              {!d.addons.some((a) => a.kind === "CONTROLLER") && (
+                <p>
+                  Extra controller • Currently unavailable. Continue with the
+                  included controller.
+                </p>
+              )}
+              {d.addons.map((a) => (
+                <label key={a.id}>
+                  {a.name} ·{" "}
+                  {calendar?.extras[start]?.[a.id]
+                    ? money(a.price) + "/day · "
+                    : ""}
+                  {calendar?.extras[start]?.[a.id] || 0} available
+                  <select
+                    disabled={!calendar?.extras[start]?.[a.id]}
+                    value={counts[a.id] || 0}
+                    onChange={(e) =>
+                      count({ ...counts, [a.id]: +e.target.value })
+                    }
+                  >
+                    {Array.from(
+                      {
+                        length: (calendar?.extras[start]?.[a.id] || 0) + 1,
+                      },
+                      (_, i) => (
+                        <option key={i} value={i}>
+                          {i} · {money(a.price * i * days)}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </label>
+              ))}
+              <button
+                className="btn ghost"
+                aria-pressed={monitor}
+                onClick={() => requestMonitor(!monitor)}
+              >
+                {monitor ? "Remove monitor request" : "Request monitor"}
+              </button>
+              <label>
+                Additional games • on enquiry
+                <input
+                  placeholder="Preferred titles"
+                  maxLength={300}
+                  value={games}
+                  onChange={(e) => requestGames(e.target.value)}
+                />
+              </label>
+              <p>
+                Monitor and game requests go to staff when you submit. A quote
+                and your approval are required before inclusion.
+              </p>
+              <button
+                className="icon"
+                onClick={() => {
+                  count({});
+                  requestGames("");
+                  requestMonitor(false);
+                  reset(4);
+                }}
+              >
+                Skip add-ons
+              </button>
+              {error && <p role="alert">{error}</p>}
+              <div className="row">
+                <input
+                  placeholder="Coupon code"
+                  aria-label="Coupon"
+                  value={code}
+                  onChange={(e) => type(e.target.value)}
+                />
+                <button className="btn ghost" onClick={() => apply(code)}>
+                  Apply
+                </button>
+                {coupon && (
+                  <button
+                    className="icon"
+                    onClick={() => {
+                      type("");
+                      apply("");
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {step === 2 && (
+            <div className="panel stack">
+              <h3>Choose a handover date</h3>
+              <p>
+                One day is 24 hours. Delivery and collection times are in IST.
+              </p>
+              {(!d.online || calendar?.closed) && (
+                <div className="notice">
+                  {!d.online ? "Availability is offline." : calendar?.closed}{" "}
+                  <a href="/contact">Contact support</a>
+                </div>
+              )}
+              {error ? (
+                <p role="alert">
+                  {error}{" "}
+                  <button
+                    type="button"
+                    className="icon"
+                    onClick={() => retry((v) => v + 1)}
+                  >
+                    Retry
+                  </button>
+                </p>
+              ) : !calendar && d.online ? (
+                <div className="skeleton" />
+              ) : calendar?.closed ? (
+                <button
+                  className="icon"
+                  type="button"
+                  onClick={() => retry((v) => v + 1)}
+                >
+                  Refresh availability
+                </button>
+              ) : (
+                calendar && (
+                  <>
+                    <select
+                      aria-label="Calendar month"
+                      value={month}
+                      onChange={(e) => {
+                        pick(e.target.value);
+                        select(0);
+                        setDate("");
+                      }}
+                    >
+                      {Array.from(
+                        new Set(calendar.dates.map((t) => t.date.slice(0, 7))),
+                      ).map((m) => (
+                        <option key={m} value={m}>
+                          {new Date(m + "-01").toLocaleString("en-IN", {
+                            timeZone: "Asia/Kolkata",
+                            month: "long",
+                            year: "numeric",
+                          })}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="calendar">
+                      {"SMTWTFS".split("").map((v, i) => (
+                        <small key={i}>{v}</small>
+                      ))}
+                      {Array.from(
+                        { length: new Date(month + "-01").getUTCDay() },
+                        (_, i) => (
+                          <span key={i} />
+                        ),
+                      )}
+                      {Array.from(
+                        {
+                          length: new Date(
+                            Date.UTC(+month.slice(0, 4), +month.slice(-2), 0),
+                          ).getUTCDate(),
+                        },
+                        (_, i) => {
+                          const key =
+                              month + "-" + String(i + 1).padStart(2, "0"),
+                            t = dates.find((a) => a.date === key);
+                          return (
+                            <button
+                              key={key}
+                              aria-description={
+                                t?.status || "Outside rental period"
+                              }
+                              title={
+                                key +
+                                " • " +
+                                (t?.status || "Outside rental period")
+                              }
+                              aria-pressed={date === key}
+                              className={
+                                !t || t.outside
+                                  ? "outside"
+                                  : date === key
+                                    ? "selected"
+                                    : start &&
+                                        key > date &&
+                                        key <= dateKey(start + days * day)
+                                      ? "selected"
+                                      : t?.reserved
+                                        ? "reserved"
+                                        : ""
+                              }
+                              disabled={!t?.times.length}
+                              onClick={() => {
+                                setDate(key);
+                                select(0);
+                              }}
+                            >
+                              {i + 1}
+                            </button>
+                          );
+                        },
+                      )}
+                    </div>
+                    <small>
+                      White • Available &nbsp; Amber • Reserved &nbsp; Grey •
+                      Unavailable · Dashed • Outside period · Cyan • Selected
+                    </small>
+                    {[
+                      "Temporarily reserved",
+                      "Fully booked",
+                      "Maintenance",
+                    ].map((status) => {
+                      const matching = dates.filter(
+                        (t) => t.date.startsWith(month) && t.status === status,
+                      );
+                      return matching.length ? (
+                        <small key={status}>
+                          {status} ·{" "}
+                          {matching
+                            .map((t) => Number(t.date.slice(-2)))
+                            .join(", ")}
+                        </small>
+                      ) : null;
+                    })}
+                    <div className="row">
+                      {dates
+                        .find((x) => x.date === date)
+                        ?.times.map((t) => (
+                          <button
+                            className="btn ghost"
+                            key={t}
+                            aria-pressed={t === start}
+                            onClick={() => {
+                              count({});
+                              select(t);
+                            }}
+                          >
+                            {new Date(t).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })}
+                          </button>
+                        ))}
+                    </div>
+                    {calendar.reason && <p>{calendar.reason}</p>}
+                    <button
+                      type="button"
+                      className="icon"
+                      onClick={() => retry((v) => v + 1)}
+                    >
+                      Refresh availability
+                    </button>
+                    {calendar.waitlist && available && (
+                      <Support
+                        waiting={{
+                          product: id,
+                          days,
+                          dates: calendar.dates
+                            .filter(
+                              (t) =>
+                                !t.outside &&
+                                split(s.handoverTimes).some(
+                                  (h) => ist(t.date, h) > now,
+                                ),
+                            )
+                            .map((t) => t.date),
+                        }}
+                      />
+                    )}
+                  </>
+                )
+              )}
+            </div>
+          )}
+          {step >= 4 && (
+            <form method="post" className="panel stack" onSubmit={submit}>
               <button
                 type="button"
                 className="icon"
@@ -657,7 +954,7 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
               >
                 <ArrowLeft size={16} /> Back
               </button>
-              {step === 1 ? (
+              {step === 4 ? (
                 <>
                   <h3>Check free delivery</h3>
                   <p>{s.restrictions}</p>
@@ -686,46 +983,115 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
                 </>
               ) : (
                 <>
-                  <h3>{p.name}</h3>
-                  <p>
-                    {p.specs} · {p.conditions}
-                  </p>
-                  {selection.addons.map((a) => (
-                    <p key={a.id}>
-                      {a.count} × {d.addons.find((v) => v.id === a.id)?.name}
-                    </p>
-                  ))}
-                  <p>
-                    {customer.name} · {customer.email} · {customer.phone}
-                    <br />
-                    {customer.address}, {customer.locality} {customer.pin}
-                  </p>
-                  <Breakdown q={q} />
-                  <h3>Manual payment after review</h3>
-                  <p>
-                    We will verify your contact details and rental charges
-                    before handover. There is no charge now. Return the full kit
-                    on time. Extensions need approval. Any damage deduction
-                    requires a documented review.
-                  </p>
-                  {!!q.deposit && (
-                    <p>Deposit refund timeline • {s.refundTimeline}</p>
+                  {step === 5 ? (
+                    <>
+                      <img
+                        className="extrasImage"
+                        src={images[0]}
+                        alt={p.name}
+                      />
+                      <h3>
+                        {p.name} · {plan.name} · {days} × 24 hours
+                      </h3>
+                      <p>
+                        {stamp(start)} → {stamp(start + day * days)} IST
+                      </p>
+                      <div className="row">
+                        {stages.slice(0, 5).map((v, i) => (
+                          <button
+                            className="icon"
+                            key={v}
+                            type="button"
+                            onClick={() => reset(i)}
+                          >
+                            Edit {v}
+                          </button>
+                        ))}
+                      </div>
+                      {(monitor || games) && (
+                        <p>
+                          Pending quote •{" "}
+                          {[monitor && "Monitor", games]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      )}
+                      <p>
+                        {p.specs} · {p.conditions}
+                      </p>
+                      {selection.addons.map((a) => (
+                        <p key={a.id}>
+                          {a.count} ×{" "}
+                          {d.addons.find((v) => v.id === a.id)?.name}
+                        </p>
+                      ))}
+                      <p>
+                        {customer.name} · {customer.email} · {customer.phone}
+                        <br />
+                        {customer.address}, {customer.locality} {customer.pin}
+                      </p>
+                      <Breakdown q={q} />
+                      <button className="btn">
+                        Continue to payment <ArrowRight />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {calendar?.automatic ? (
+                        <>
+                          <h3>Secure UPI checkout</h3>
+                          <p>
+                            We’ll hold this kit while you pay. The rental is
+                            confirmed after FamGateway verifies the exact total.
+                          </p>
+                          <Breakdown q={q} />
+                        </>
+                      ) : (
+                        <>
+                          <h3>Manual payment after review</h3>
+                          <label className="check">
+                            <input required type="checkbox" />I choose manual
+                            review while online payments are offline.
+                          </label>
+                          <p>
+                            We will verify your contact details and rental
+                            charges before handover. There is no charge now.
+                            Return the full kit on time. Extensions need
+                            approval. Any damage deduction requires a documented
+                            review.
+                          </p>
+                        </>
+                      )}
+                      {!!q.deposit && (
+                        <p>Deposit refund timeline • {s.refundTimeline}</p>
+                      )}
+                      <Policies d={d} />
+                      <label className="check">
+                        <input type="checkbox" required />I am an eligible adult
+                        renter or guardian and will follow game age
+                        restrictions.
+                      </label>
+                      <label className="check">
+                        <input type="checkbox" required />I accept the complete
+                        rental agreement and policies above.
+                      </label>
+                      <button
+                        className="btn"
+                        disabled={busy || !available || !calendar || !start}
+                      >
+                        {calendar?.automatic
+                          ? "Reserve & pay " + money(charge(q) + q.deposit)
+                          : "Submit rental request"}{" "}
+                        <ArrowRight />
+                      </button>
+                    </>
                   )}
-                  <Policies d={d} />
-                  <label className="check">
-                    <input type="checkbox" required />I am an eligible adult
-                    renter or guardian and will follow game age restrictions.
-                  </label>
-                  <label className="check">
-                    <input type="checkbox" required />I accept the complete
-                    rental agreement and policies above.
-                  </label>
-                  <button className="btn" disabled={busy}>
-                    Submit rental request <ArrowRight />
-                  </button>
                 </>
               )}
               <div role="alert">{msg}</div>
+              {step === 6 && calendar?.automatic && msg && (
+                <a href="/payment">Recover a previous checkout</a>
+              )}
             </form>
           )}
         </div>
@@ -744,25 +1110,14 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
             </p>
           )}
           <Breakdown q={q} />
-          {short ? (
-            <a className="btn" href={url}>
-              Rent this kit <ArrowRight />
-            </a>
-          ) : (
-            step === 0 &&
-            (!available ? (
-              <a href="/contact?topic=Waitlist" className="btn">
-                Join waitlist <ArrowRight />
-              </a>
-            ) : (
-              <button
-                className="btn"
-                disabled={!available || !start || !calendar}
-                onClick={() => reset(1)}
-              >
-                Continue <ArrowRight />
-              </button>
-            ))
+          {step < 4 && (
+            <button
+              className="btn"
+              disabled={step >= 2 && (!available || !calendar || !start)}
+              onClick={() => reset(step + 1)}
+            >
+              Continue to {stages[step + 1]} <ArrowRight />
+            </button>
           )}
           {!step && (
             <>
@@ -781,22 +1136,16 @@ export function Rental({ d, page }: { d: Shop; page: string }) {
           )}
         </aside>
       </div>
-      {!short && !step && (
+      {step < 4 && (
         <div className="mobileTotal">
           <b>{money(charge(q) + q.deposit)}</b>
-          {!available ? (
-            <a className="btn small" href="/contact?topic=Waitlist">
-              Join waitlist
-            </a>
-          ) : (
-            <button
-              className="btn small"
-              disabled={!start || !calendar}
-              onClick={() => reset(1)}
-            >
-              Continue
-            </button>
-          )}
+          <button
+            className="btn small"
+            disabled={step >= 2 && (!available || !calendar || !start)}
+            onClick={() => reset(step + 1)}
+          >
+            Continue to {stages[step + 1]}
+          </button>
         </div>
       )}
     </section>
@@ -848,7 +1197,7 @@ export function Documents({
       ].map((kind) => (
         <button key={kind} className="icon" onClick={() => download(kind)}>
           <Download size={16} />
-          {kind}
+          {kind === "Quotation" ? "Order summary" : kind}
         </button>
       ))}
       {msg}
@@ -868,6 +1217,82 @@ function Pass({ value }: { value: string }) {
     </div>
   );
 }
+function FeedbackThread({
+  ticket,
+  access,
+  refresh,
+}: {
+  ticket: any;
+  access: Access;
+  refresh: () => void;
+}) {
+  const [message, setMessage] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  return (
+    <div className="stack">
+      {ticket.thread?.length ? (
+        ticket.thread.map(
+          (m: { from: string; message: string; at: number }, i: number) => (
+            <p key={i}>
+              <b>
+                {m.from} · {stamp(m.at)}
+              </b>{" "}
+              {m.message}
+            </p>
+          ),
+        )
+      ) : (
+        <p>
+          {ticket.response ||
+            "Your message is with our team. Check this link for a reply."}
+        </p>
+      )}
+      {ticket.topic === "Feedback" &&
+        ["New", "Reviewing", "Awaiting customer response"].includes(
+          ticket.status,
+        ) && (
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (busy) return;
+              setBusy(true);
+              setError("");
+              try {
+                await api("followup", {
+                  ...access,
+                  ticket: ticket.id,
+                  message,
+                });
+                setMessage("");
+                refresh();
+              } catch (e) {
+                setError((e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label>
+              Follow-up message
+              <textarea
+                required
+                minLength={2}
+                maxLength={1200}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            </label>
+            <button disabled={busy} className="btn">
+              Send follow-up
+            </button>
+            <span role="alert">{error}</span>
+          </form>
+        )}
+    </div>
+  );
+}
 export function Track({ initial }: { initial?: Access }) {
   const [a, set] = useState<Access | undefined>(initial),
     [o, load] = useState<any>(),
@@ -884,6 +1309,24 @@ export function Track({ initial }: { initial?: Access }) {
       }
     }
     read();
+    if (!initial && !location.hash && location.pathname === "/payment") {
+      try {
+        const saved = JSON.parse(
+          sessionStorage.getItem("escape-active") || "null",
+        );
+        if (saved?.requestKey)
+          api("resume", { requestKey: saved.requestKey })
+            .then((v) => {
+              if (!location.hash) {
+                location.hash = v.id + "." + v.token;
+                set(v);
+              }
+            })
+            .catch(() =>
+              show("Open your saved private link to check your payment."),
+            );
+      } catch {}
+    }
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
   }, [initial]);
@@ -942,9 +1385,14 @@ export function Track({ initial }: { initial?: Access }) {
       <div>
         <h2>{o.topic}</h2>
         <p>
-          {o.id} · {o.status}
+          {o.id} · {requestStatus(o)}
         </p>
-        <p>{o.response}</p>
+        <FeedbackThread
+          key={o.id}
+          ticket={o}
+          access={a}
+          refresh={() => set({ ...a })}
+        />
         {!!o.amount && <p>{money(o.amount)}</p>}
       </div>
     );
@@ -952,13 +1400,17 @@ export function Track({ initial }: { initial?: Access }) {
   return (
     <section className="stack">
       <div className="kicker">{o.id}</div>
-      <h2>{o.status}</h2>
+      <h2>
+        {o.gateway && o.status === "Pending Approval"
+          ? "Complete payment"
+          : o.status}
+      </h2>
       <p>{msg}</p>
-      <div className="two">
+      <div className={o.gateway ? "two paymentLayout" : "stack"}>
         <article className="panel stack">
           <h3>{o.title}</h3>
           <b>
-            {o.plan} · {o.days} days
+            {o.plan} · {o.days} {o.days === 1 ? "day" : "days"}
           </b>
           <p>{o.items.concat(o.additionalTitles).join(" · ")}</p>
           <p>
@@ -967,7 +1419,12 @@ export function Track({ initial }: { initial?: Access }) {
             {stamp(o.start)} → {stamp(o.end)} IST
           </p>
           {!!o.expires && o.expires > now && !ended.includes(o.status) && (
-            <p>Temporary hold until {stamp(o.expires)}. Approval required.</p>
+            <p>
+              Temporary hold until {stamp(o.expires)}.{" "}
+              {o.gateway
+                ? "Payment verification required."
+                : "Approval required."}
+            </p>
           )}
           {stages.indexOf(o.status) >= 7 && stages.indexOf(o.status) <= 10 && (
             <strong>
@@ -977,7 +1434,16 @@ export function Track({ initial }: { initial?: Access }) {
             </strong>
           )}
           <Breakdown q={o} />
-          <h3>{b.status}</h3>
+          <h3>
+            {["Cancelled", "Rejected", "Expired"].includes(o.status) &&
+            !b.revenue &&
+            !b.held &&
+            b.status === "Unpaid"
+              ? o.gateway
+                ? "Check payment status above"
+                : "Payment cancelled"
+              : b.status}
+          </h3>
           <p>{o.instructions}</p>
           <p>
             Rental balance {money(b.due)} · Deposit held {money(b.held)}
@@ -995,6 +1461,18 @@ export function Track({ initial }: { initial?: Access }) {
             paid={o.payments.some((p: any) => p.verified)}
           />
         </article>
+        {o.gateway && o.gateway.state !== "paid" && (
+          <Upi
+            key={a.id}
+            id={a.id}
+            token={a.token}
+            initial={o.gateway}
+            onChange={() => set({ ...a })}
+          />
+        )}
+      </div>
+      <div className={o.gateway ? "two" : "stack"}>
+        {o.gateway && <PrivateLink access={a} />}
         <article className="panel">
           <h3>Order timeline</h3>
           {o.history.map((h: any, i: number) => (
@@ -1003,15 +1481,16 @@ export function Track({ initial }: { initial?: Access }) {
               <small>{stamp(h.at)}</small>
             </div>
           ))}
-          {!ended.includes(o.status) && (
-            <p>Next • {stages[stages.indexOf(o.status) + 1]}</p>
-          )}
+          {!ended.includes(o.status) &&
+            (!o.gateway || o.gateway.state === "paid") && (
+              <p>Next • {stages[stages.indexOf(o.status) + 1]}</p>
+            )}
         </article>
       </div>
       {o.requests.map((r: any) => (
         <div className="panel" key={r.id}>
-          {r.topic} · {r.status} {r.amount ? money(r.amount) : ""}
-          <p>{r.response}</p>
+          {r.topic} · {requestStatus(r)} {r.amount ? money(r.amount) : ""}
+          <FeedbackThread ticket={r} access={a} refresh={() => set({ ...a })} />
         </div>
       ))}
       <h3>Order support</h3>

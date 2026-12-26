@@ -1,8 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { Config, check, configSchema, validate, shop } from "./config";
+import {
+  Config,
+  check,
+  configSchema,
+  validate,
+  shop,
+  permitted,
+  bundle,
+} from "./config";
 import {
   supportTopics,
+  publicTopics,
+  feedbackAreas,
   stages,
   ended,
   split,
@@ -41,6 +51,9 @@ const customer = z.object({
 });
 const booking = selection.extend({
   customer,
+  monitor: z.boolean().default(false),
+  gamesRequested: z.string().trim().max(300).default(""),
+  requestKey: z.string().uuid().optional(),
   start: z.number().int().positive(),
   adult: z.literal(true),
   accepted: z.literal(true),
@@ -48,6 +61,9 @@ const booking = selection.extend({
   expected: paise,
 });
 export type Order = Price & {
+  gateway?: import("./gateway").Attempt;
+  requestHash?: string;
+  fingerprint?: string;
   id: string;
   created: number;
   secret: string;
@@ -93,15 +109,19 @@ export type Ticket = {
   name: string;
   email: string;
   topic: string;
+  rating?: number;
+  area?: string;
   details: string;
   status: string;
   days: number;
   amount: number;
   response: string;
+  thread?: { at: number; from: "Escape" | "Customer"; message: string }[];
   secret: string;
   kind: string;
 };
 export type State = {
+  gatewayStatus?: { configured: boolean; enabled: boolean };
   revision: number;
   config: Config;
   orders: Order[];
@@ -136,15 +156,20 @@ function move(o: Order, status: string, at: number) {
   o.status = status;
   history(o, status, at);
 }
-export function expire(s: State, now: number) {
+export function expire(s: Pick<State, "orders">, now: number) {
   for (const o of s.orders)
     if (
       o.expires &&
       o.expires <= now &&
       stages.indexOf(o.status) >= 0 &&
       stages.indexOf(o.status) < 2
-    )
+    ) {
+      if (o.gateway?.state === "pending") {
+        o.gateway.state = "expired";
+        delete o.gateway.intent;
+      } else if (o.gateway?.state === "creating") o.gateway.state = "unknown";
       move(o, "Expired", now);
+    }
 }
 export function area(c: Config, q: string, pin?: string) {
   const v = q.trim().toLowerCase(),
@@ -161,33 +186,21 @@ export function area(c: Config, q: string, pin?: string) {
     )
   );
 }
-function gate(c: Config, now: number) {
+export function reservationStatus(c: Config, now: number, automatic = false) {
   const s = c.settings;
-  check(
-    !s.maintenance && !s.paused && s.deliveryEnabled && s.policiesApproved,
-    "Reservations are paused. Join the waitlist for updates.",
-  );
-  check(active(s.opens, s.closes, now), "Outside the order acceptance period.");
+  if (s.maintenance || s.paused || !s.deliveryEnabled || !s.policiesApproved)
+    return "Reservations are paused. Contact Escape for reopening information.";
+  if (!automatic && !s.manualFallback)
+    return "Online checkout is unavailable. No payment has been taken. Please retry later or contact Escape.";
+  if (!active(s.opens, s.closes, now))
+    return now < ist(s.opens)
+      ? "Requests open " + s.opens + "."
+      : "This campaign has ended.";
+  return "";
 }
-function permitted(
-  c: Config,
-  u: Config["inventory"][number],
-  start: number,
-  end: number,
-) {
-  if (
-    !u.authorised ||
-    u.state !== "Ready" ||
-    (u.blockStart && ist(u.blockStart) < end && ist(u.blockEnd) + day > start)
-  )
-    return false;
-  if (!u.supplier) return true;
-  const sp = c.suppliers.find((x) => x.id === u.supplier);
-  return (
-    sp?.permission &&
-    ist(sp.from) <= start &&
-    end <= Math.min(ist(sp.until) + day, Date.parse(sp.deadline))
-  );
+function gate(c: Config, now: number, automatic: boolean) {
+  const reason = reservationStatus(c, now, automatic);
+  check(!reason, reason);
 }
 const occupied = (o: Order) =>
   !ended.includes(o.status) && o.status !== "Inspected";
@@ -235,9 +248,11 @@ function price(s: State, input: z.infer<typeof selection>, now: number) {
     p = c.products.find((x) => x.id === input.product && x.approved),
     days = input.days;
   check(p && days <= c.settings.maxDays, "Choose an available rental plan.");
+  const item = p.id === "PS5" && c.settings.gtaVerified ? bundle(p) : p;
   const plan = p.plans[days - 1],
     kinds = split(p.kit),
-    items = [p.specs];
+    items = [item.specs];
+  check(plan.price <= days * 100000, "This plan needs a pricing review.");
   let extras = 0,
     discount = 0;
   check(
@@ -280,7 +295,7 @@ function price(s: State, input: z.infer<typeof selection>, now: number) {
   }
   return {
     product: p.id,
-    title: p.name,
+    title: item.name,
     plan: plan.name,
     items,
     kinds,
@@ -301,37 +316,220 @@ function validTime(c: Config, start: number) {
       split(c.settings.collectionTimes).includes(t),
   );
 }
-export function calendar(s: State, data: unknown, now: number) {
+export function calendar(
+  s: State,
+  data: unknown,
+  now: number,
+  automatic = false,
+) {
   const input = selection.parse(data),
     quote = price(s, input, now),
     cfg = s.config.settings;
-  const dates: { date: string; times: number[]; reserved: boolean }[] = [];
-  for (let d = ist(cfg.earliest); d < ist(cfg.latestReturn); d += day) {
+  const dates = [];
+  const extras: Record<number, Record<string, number>> = {};
+  const stock = shop(s.config, now).addons;
+  const kit = split(s.config.products.find((p) => p.id === input.product)!.kit);
+  const reasons = new Set<string>();
+  const handovers = [...new Set(split(cfg.handoverTimes))].filter((t) =>
+    split(cfg.collectionTimes).includes(t),
+  );
+  if (!handovers.length)
+    reasons.add("Delivery and collection schedules have no matching times.");
+  for (let d = ist(cfg.earliest); d <= ist(cfg.latestReturn); d += day) {
     const date = dateKey(d),
       times: number[] = [];
-    let reserved = false;
-    for (const t of new Set(split(cfg.handoverTimes))) {
-      const start = ist(date, t),
-        end = start + day * input.days;
-      if (start <= now || !validTime(s.config, start)) continue;
-      if (allocate(s, quote.kinds, start, end, now)) times.push(start);
-      else if (
-        s.orders.some(
-          (o) => occupied(o) && o.start < end && o.blockedUntil > start,
-        )
-      )
-        reserved = true;
-    }
-    dates.push({ date, times, reserved: reserved && !times.length });
+    let reserved = false,
+      temporary = false,
+      maintenance = false;
+    const outside =
+      d + input.days * day > ist(cfg.latestReturn) || d + day <= now;
+    if (!outside)
+      for (const t of handovers) {
+        const start = ist(date, t),
+          end = start + day * input.days;
+        if (start <= now) continue;
+        const assigned = allocate(s, quote.kinds, start, end, now);
+        if (assigned) {
+          times.push(start);
+          extras[start] = {};
+          for (const a of stock) {
+            let count = 0;
+
+            while (
+              count < a.quantity &&
+              allocate(
+                s,
+                [...kit, ...Array(count + 1).fill(a.kind)],
+                start,
+                end,
+                now,
+              )
+            )
+              count++;
+            extras[start][a.id] = count;
+          }
+        } else if (
+          allocate({ ...s, orders: [] }, quote.kinds, start, end, now)
+        ) {
+          reserved = true;
+          if (!temporary)
+            temporary = !!allocate(
+              {
+                ...s,
+                orders: s.orders.filter(
+                  (o) => !o.expires || !stages.slice(0, 2).includes(o.status),
+                ),
+              },
+              quote.kinds,
+              start,
+              end,
+              now,
+            );
+          reasons.add(
+            "Existing reservations or overdue equipment block this slot.",
+          );
+        } else {
+          for (const kind of new Set(quote.kinds)) {
+            const units = s.config.inventory.filter((u) => u.kind === kind);
+            if (
+              units.some(
+                (u) =>
+                  u.state === "Maintenance" ||
+                  (u.blockStart &&
+                    ist(u.blockStart) < end + cfg.bufferMinutes * 60000 &&
+                    ist(u.blockEnd) + day > start),
+              )
+            )
+              maintenance = true;
+            const ready = units.filter(
+              (u) => u.authorised && u.state === "Ready",
+            );
+            const needed = quote.kinds.filter((k) => k === kind).length;
+            if (units.length < needed) reasons.add(kind + " • missing units");
+            else if (ready.length < needed)
+              reasons.add(kind + " • authorisation or maintenance");
+            else if (
+              ready.filter((u) =>
+                permitted(s.config, u, start, end + cfg.bufferMinutes * 60000),
+              ).length < needed
+            ) {
+              const through = end + cfg.bufferMinutes * 60000;
+              for (const unit of ready) {
+                if (
+                  unit.blockStart &&
+                  ist(unit.blockStart) < through &&
+                  ist(unit.blockEnd) + day > start
+                )
+                  reasons.add(kind + " • blocked for maintenance");
+                if (!unit.supplier) continue;
+                const source = s.config.suppliers.find(
+                  (v) => v.id === unit.supplier,
+                );
+                if (!source?.permission)
+                  reasons.add(kind + " • supplier permission missing");
+                else if (ist(source.from) > start)
+                  reasons.add(kind + " • supplier window starts later");
+                else if (
+                  Math.min(
+                    ist(source.until) + day,
+                    Date.parse(source.deadline),
+                  ) < through
+                )
+                  reasons.add(
+                    kind + " • supplier deadline before return plus inspection",
+                  );
+              }
+            }
+          }
+        }
+      }
+    dates.push({
+      date,
+      times,
+      reserved: reserved && !times.length,
+      status: times.length
+        ? "Available"
+        : outside || !handovers.some((t) => ist(date, t) > now)
+          ? "Outside rental period"
+          : temporary
+            ? "Temporarily reserved"
+            : reserved
+              ? "Fully booked"
+              : maintenance
+                ? "Maintenance"
+                : "Unavailable",
+      outside: outside || !handovers.some((t) => ist(date, t) > now),
+    });
   }
   const { kinds, ...safe } = quote;
-  return { dates, quote: safe };
+  const any = dates.some((d) => d.times.length);
+  const possible = dates.some(
+    (d) => !d.outside && handovers.some((t) => ist(d.date, t) > now),
+  );
+  const reason = any
+    ? ""
+    : !handovers.length
+      ? "No matching delivery and collection times are configured."
+      : !possible
+        ? "This duration no longer fits the rental window. Choose a shorter plan or contact Escape."
+        : dates.some((d) => d.reserved)
+          ? "The remaining complete kits are reserved for these dates."
+          : "No authorised kit covers the full rental and inspection period.";
+  const closed =
+    reservationStatus(s.config, now, automatic) ||
+    (input.product === "PS5" &&
+    !(
+      cfg.gtaVerified &&
+      ["PS5", "CONTROLLER", "GTA6"].every((k) => kit.includes(k))
+    )
+      ? "Bundle permissions are pending."
+      : "");
+  return {
+    closed,
+    dates,
+    quote: safe,
+    extras,
+    reason,
+    diagnostics: [...reasons],
+    waitlist: possible && !any && s.revision >= 0 && !closed,
+  };
 }
-export function createOrder(s: State, data: unknown, now: number) {
+
+export function replay(s: State, data: unknown) {
+  const input = booking.parse(data);
+  if (!input.requestKey) return;
+  const order = s.orders.find((o) => o.requestHash === hash(input.requestKey!));
+  if (!order) return;
+  check(
+    order.fingerprint === hash(JSON.stringify(input)),
+    "This submission changed. Review your order again.",
+  );
+  return { id: order.id, token: hash("rental:" + input.requestKey) };
+}
+
+export function createOrder(
+  s: State,
+  data: unknown,
+  now: number,
+  automatic = false,
+) {
   const input = booking.parse(data),
     { customer: c, start } = input,
     cfg = s.config.settings;
-  gate(s.config, now);
+  const previous = replay(s, input);
+  if (previous) return previous;
+  gate(s.config, now, automatic);
+  check(
+    !s.orders.some(
+      (o) =>
+        o.gateway &&
+        ["unknown", "creating", "review"].includes(o.gateway.state) &&
+        (o.customer.email === c.email || o.customer.phone === c.phone) &&
+        o.start < start + day * input.days &&
+        o.end > start,
+    ),
+    "An earlier payment needs review. Contact Escape before retrying.",
+  );
   check(
     input.version === s.config.version,
     "Terms have changed. Refresh and review them again.",
@@ -350,6 +548,12 @@ export function createOrder(s: State, data: unknown, now: number) {
     start > now && validTime(s.config, start),
     "Choose a valid future handover time.",
   );
+  if (q.product === "PS5")
+    check(
+      cfg.gtaVerified &&
+        ["PS5", "CONTROLLER", "GTA6"].every((k) => q.kinds.includes(k)),
+      "Bundle permissions are pending.",
+    );
   const units = allocate(s, q.kinds, start, end, now);
   check(units, "This kit is no longer available for the entire rental.");
   const same = s.orders.filter(
@@ -361,8 +565,14 @@ export function createOrder(s: State, data: unknown, now: number) {
     !same.some((o) => o.start < end && o.end > start),
     "You already have a request for these dates.",
   );
-  const token = random(),
+  const token = input.requestKey
+      ? hash("rental:" + input.requestKey)
+      : random(),
     o: Order = {
+      ...(input.requestKey && {
+        requestHash: hash(input.requestKey),
+        fingerprint: hash(JSON.stringify(input)),
+      }),
       ...q,
       id: ref(now),
       created: now,
@@ -381,8 +591,9 @@ export function createOrder(s: State, data: unknown, now: number) {
         version: s.config.version,
         at: now,
         policies: s.config.policies,
-        conditions: s.config.products.find((x) => x.id === q.product)!
-          .conditions,
+        conditions: shop(s.config, now).products.find(
+          (x) => x.id === q.product,
+        )!.conditions,
         refundTimeline: cfg.refundTimeline,
       },
       payments: [],
@@ -396,6 +607,13 @@ export function createOrder(s: State, data: unknown, now: number) {
     };
   history(o, o.status, now);
   s.orders.unshift(o);
+  for (const details of [
+    input.monitor ? "Gaming monitor" : "",
+    input.gamesRequested && "Games • " + input.gamesRequested,
+  ]) {
+    if (details)
+      enquiry(s, { id: o.id, token, topic: "Game or accessory", details }, now);
+  }
   return { id: o.id, token };
 }
 export function privateOrder(s: State, d: { id?: string; token?: string }) {
@@ -408,6 +626,9 @@ export function privateOrder(s: State, d: { id?: string; token?: string }) {
 export function tracking(s: State, o: Order) {
   const {
     secret,
+    requestHash,
+    fingerprint,
+    gateway,
     customer,
     verified,
     flagged,
@@ -423,8 +644,14 @@ export function tracking(s: State, o: Order) {
   } = o;
   return {
     ...out,
+    gateway: gateway && {
+      state: gateway.state,
+      deadline: gateway.deadline,
+      amount: gateway.amount,
+    },
     payments: payments.map(
-      ({ method, type, amount, at, verified, evidence }) => ({
+      ({ method, type, amount, at, verified, evidence, settledAmount }) => ({
+        settledAmount,
         method,
         type,
         amount,
@@ -474,14 +701,61 @@ export function enquiry(s: State, data: unknown, now: number) {
       email: z.string().email().max(200).optional(),
       id: key.optional(),
       token: key.optional(),
-      days: z.number().int().min(1).max(6).optional(),
+      days: z.number().int().min(1).max(7).optional(),
     })
     .parse(data);
+  const feedback =
+    q.topic === "Feedback"
+      ? z
+          .object({
+            rating: z.number().int().min(1).max(5),
+            area: z.enum(feedbackAreas as [string, ...string[]]),
+          })
+          .parse(data)
+      : {};
+  if (q.topic === "Waitlist") {
+    const w = z
+      .object({
+        product: key,
+        days: z.number().int().min(1).max(7),
+        desired: z.string().date(),
+      })
+      .parse(data);
+    const result = calendar(s, w, now);
+    check(
+      result.waitlist &&
+        result.dates.some(
+          (d) =>
+            d.date === w.desired &&
+            !d.outside &&
+            split(s.config.settings.handoverTimes).some(
+              (t) => ist(d.date, t) > now,
+            ),
+        ),
+      "Choose a valid unavailable rental period or check live dates.",
+    );
+    q.details =
+      w.product + " • " + w.desired + " • " + w.days + " days • " + q.details;
+  }
   const o = q.id ? privateOrder(s, q) : null;
   check(
-    o || (q.name && q.email && supportTopics.indexOf(q.topic) < 4),
+    o || (q.name && q.email && publicTopics.includes(q.topic)),
     "Use your private tracking link for this request.",
   );
+  if (q.topic === "Feedback") {
+    const email = (o?.customer.email || q.email!).toLowerCase();
+    check(
+      !s.requests.some(
+        (r) =>
+          r.topic === "Feedback" &&
+          r.created > now - 60000 &&
+          r.email.toLowerCase() === email &&
+          r.details === q.details &&
+          r.order === (o?.id || ""),
+      ),
+      "This feedback was already received. Check your private link.",
+    );
+  }
   const amount =
     q.topic === "Extension" ? extension(s, o!, q.days || 1, now).amount : 0;
   const token = random(),
@@ -491,6 +765,7 @@ export function enquiry(s: State, data: unknown, now: number) {
     order: o?.id || "",
     created: now,
     topic: q.topic,
+    ...feedback,
     name: o?.customer.name || q.name!,
     email: o?.customer.email || q.email!,
     details: q.details,
@@ -504,6 +779,34 @@ export function enquiry(s: State, data: unknown, now: number) {
   if (o) history(o, q.topic + " requested", now);
   return { id, token, amount };
 }
+export function followUp(s: State, data: unknown, now: number) {
+  const input = z
+    .object({ id: key, token: key, ticket: key, message: text.min(2) })
+    .parse(data);
+  const ticket = s.requests.find((r) => r.id === input.ticket);
+  check(
+    ticket &&
+      ticket.topic === "Feedback" &&
+      (ticket.order
+        ? ticket.order === input.id && !!privateOrder(s, input)
+        : ticket.id === input.id && ticket.secret === hash(input.token)),
+    "Check your private feedback link.",
+  );
+  check(
+    ["New", "Reviewing", "Awaiting customer response"].includes(ticket.status),
+    "This conversation has closed.",
+  );
+  const thread = (ticket.thread ??= []);
+  check(thread.length < 40, "This thread is full. Contact support.");
+  const last = thread.at(-1);
+  check(
+    !(last?.from === "Customer" && last.message === input.message),
+    "Message already received.",
+  );
+  thread.push({ at: now, from: "Customer", message: input.message });
+  ticket.status = "Reviewing";
+  return ticket.id;
+}
 const payment = z.object({
   type: z.enum([
     "Rental",
@@ -511,6 +814,8 @@ const payment = z.object({
     "Refund",
     "Deposit refund",
     "Deduction",
+    "Processing",
+    "Cancelled",
     "Failed",
     "Pending refund",
   ]),
@@ -518,6 +823,7 @@ const payment = z.object({
   method: key,
   reference: key,
   evidence: text,
+  settles: key.optional(),
   verified: z.boolean(),
 });
 function record(s: State, o: Order, data: unknown, now: number) {
@@ -533,11 +839,20 @@ function record(s: State, o: Order, data: unknown, now: number) {
   );
   const inactive = ended.includes(o.status),
     returned = ["Inspected", "Completed"].includes(o.status);
-  if (p.type === "Failed" || p.type === "Pending refund") p.verified = false;
+  if (["Processing", "Cancelled", "Failed", "Pending refund"].includes(p.type))
+    p.verified = false;
   else
     check(
       p.verified,
       "Verify the transaction or reviewed deduction before recording it.",
+    );
+  if (["Processing", "Cancelled", "Failed"].includes(p.type))
+    check(
+      !inactive &&
+        !returned &&
+        stages.indexOf(o.status) >= 2 &&
+        p.amount <= b.due + b.security,
+      "Check order approval and outstanding amount.",
     );
   if (["Rental", "Deposit"].includes(p.type)) {
     check(
@@ -564,13 +879,32 @@ function record(s: State, o: Order, data: unknown, now: number) {
         "Document the reason and upload return evidence first.",
       );
   }
-  if (p.type === "Pending refund")
-    check(p.amount <= b.held + b.revenue, "Amount exceeds refundable funds.");
-  if (p.type === "Deposit refund" || p.type === "Refund") {
-    const pending = o.payments.find(
-      (v) => v.type === "Pending refund" && v.amount === p.amount,
+  const refund = p.type === "Refund" || p.type === "Deposit refund";
+  check(
+    !p.settles || refund,
+    "Only verified refunds can settle a pending reference.",
+  );
+  const remaining = b.held + b.revenue - b.pending;
+  if (p.type === "Pending refund") {
+    check(
+      p.amount <= remaining && p.amount <= Math.max(b.held, b.revenue),
+      "Amount exceeds unallocated funds. Request rental and deposit refunds separately.",
     );
-    if (pending) pending.type = "Refund reconciled";
+  }
+  if (refund && p.settles) {
+    const pending = o.payments.find(
+      (v) => v.type === "Pending refund" && v.reference === p.settles,
+    );
+    check(
+      pending && pending.amount - (pending.settledAmount || 0) >= p.amount,
+      "Select the matching pending reference and amount.",
+    );
+    pending.settledAmount = (pending.settledAmount || 0) + p.amount;
+    if (pending.settledAmount === pending.amount)
+      pending.type = "Refund reconciled";
+  } else if (refund || p.type === "Deduction") {
+    check(!refund || !b.pending, "Select the pending refund reference first.");
+    check(p.amount <= remaining, "Funds are reserved for a pending refund.");
   }
   o.payments.push({ ...p, at: now });
   history(o, p.type + " • " + money(p.amount), now);
@@ -632,6 +966,7 @@ export function adminChange(s: State, body: unknown, now: number) {
       o = s.orders.find((v) => v.id === value);
     check(
       t &&
+        ["Waitlist", "Game or accessory"].includes(t.topic) &&
         o &&
         !t.order &&
         t.email.toLowerCase() === o.customer.email &&
@@ -662,6 +997,8 @@ export function adminChange(s: State, body: unknown, now: number) {
       .object({
         status: z.enum([
           "Reviewing",
+          "Awaiting customer response",
+          "Declined",
           "Quoted",
           "Accepted",
           "Scheduled",
@@ -673,13 +1010,40 @@ export function adminChange(s: State, body: unknown, now: number) {
         kind: z.string().max(50),
       })
       .parse(value);
+    if (r.topic === "Feedback")
+      check(
+        [
+          "Reviewing",
+          "Awaiting customer response",
+          "Declined",
+          "Completed",
+          "Rejected",
+        ].includes(v.status) &&
+          !v.amount &&
+          !v.kind,
+        "Feedback cannot be quoted or scheduled.",
+      );
+    else
+      check(
+        !["Awaiting customer response", "Declined"].includes(v.status),
+        "Choose a valid request status.",
+      );
+    if (v.status === "Awaiting customer response")
+      check(
+        v.response,
+        "Ask a question before waiting for a customer response.",
+      );
     const o = s.orders.find((x) => x.id === r.order);
     check(
-      !["Scheduled", "Completed", "Rejected"].includes(r.status) ||
+      !["Scheduled", "Completed", "Rejected", "Declined"].includes(r.status) ||
         (r.status === "Scheduled" && v.status === "Completed"),
       "Request already processed.",
     );
     if (v.status === "Scheduled" && r.status !== "Scheduled") {
+      check(
+        !o?.gateway || o.gateway.state === "paid",
+        "Wait for checkout verification.",
+      );
       check(
         o && !ended.includes(o.status),
         "Link an active order before scheduling.",
@@ -727,11 +1091,24 @@ export function adminChange(s: State, body: unknown, now: number) {
       )
         move(o, "Awaiting Payment", now);
     }
+    if (
+      r.topic === "Feedback" &&
+      v.response &&
+      (v.response !== r.response || r.thread?.at(-1)?.from === "Customer")
+    ) {
+      (r.thread ??= []).push({ at: now, from: "Escape", message: v.response });
+    }
     Object.assign(r, v);
     return r.id;
   }
   const o = s.orders.find((x) => x.id === id);
   check(o, "Unknown order.");
+  check(
+    !o.gateway ||
+      o.gateway.state === "paid" ||
+      ["verify", "details"].includes(op),
+    "Reconcile this gateway attempt before changing the rental.",
+  );
   const index = stages.indexOf(o.status),
     b = balance(o);
   if (op === "verify") {
@@ -851,7 +1228,10 @@ export function adminChange(s: State, body: unknown, now: number) {
           "Complete the return checklist first.",
         );
       if (v.status === "Completed")
-        check(!b.held, "Reconcile the deposit first.");
+        check(
+          !b.held && !b.pending,
+          "Reconcile the deposit and pending refunds first.",
+        );
     }
     move(o, v.status, now);
   } else check(false, "Unknown action.");

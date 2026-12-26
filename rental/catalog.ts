@@ -1,3 +1,4 @@
+import { instagramHandle } from "../lib/site";
 export const day = 86400000;
 export const dateKey = (t: number) =>
   new Date(t + 19800000).toISOString().slice(0, 10);
@@ -31,7 +32,7 @@ export const policyPaths = [
   "damage",
 ];
 export const policies = [
-  "An eligible adult must enter this agreement as renter or guardian. Observe all game age ratings and supervise younger players. Requests require approval, availability and verified payment of rental charges and any deposit before handover. We only supply equipment authorised for onward rental. Ownership stays with the rightful owner. You may use the kit temporarily and must never sell, transfer, pawn or sub-rent it. Each rental day lasts 24 hours from the agreed handover. Return everything on time. Request extensions in advance and wait for approval. No undisclosed late charges apply.",
+  "An eligible adult must enter this agreement as renter or guardian. Observe all game age ratings and supervise younger players. Requests require approval, availability and verified payment of rental charges and any deposit before handover. We only supply equipment authorised for onward rental. Ownership stays with the rightful owner. You may use the kit temporarily and must never sell, transfer, pawn or sub-rent it. Each rental day lasts 24 hours from the agreed handover. Game access is limited to the licensed title and rental period on the supplied console. Never share account credentials or change security settings. Report access problems to support. Sign out of personal accounts before return. Return everything on time. Request extensions in advance and wait for approval. No undisclosed late charges apply.",
   "Request cancellation or a change through Track Order as early as possible. We will confirm the outcome and any refund in writing. No undisclosed penalties apply. If we cancel, cannot supply equipment or cannot deliver, you may choose a suitable new date or a refund for unprovided service. Report defects immediately through support. We will arrange troubleshooting and an appropriate repair, replacement or refund for the affected period, subject to applicable law.",
   "We use your contact and delivery details to check eligibility, fulfil orders, process payments, provide support and maintain required records. Only authorised staff may access the delivery address. We use hosting and storage providers to operate this service. Keep private tracking links secure. Contact support to request access, corrections or deletion, subject to record-keeping obligations.",
   "Any refundable deposit is shown separately before submission. We record condition at delivery and on return. After inspection we reconcile the deposit and return the balance. We explain any proposed deductions with evidence and reasonable costs. You can challenge a deduction through support.",
@@ -63,6 +64,10 @@ export const ps5 = {
   approved: true,
   plans: launchPlans,
 };
+export const rentalWindow = {
+  earliest: "2026-12-30",
+  latestReturn: "2027-01-06",
+};
 export const launchSlides = [
   [
     "NEXT-GEN GAMING. DELIVERED.",
@@ -71,13 +76,13 @@ export const launchSlides = [
     "/rent",
   ],
   [
-    "NEW YEAR. NEW ESCAPE.",
-    "28 December – 5 January",
+    "NEW YEAR. NEW GAME.",
+    "Rental dates · {window}",
     "Reserve Your Console",
     "/rent",
   ],
   [
-    "YOU BOOK. WE DELIVER.",
+    "NO DELIVERY FEES. NO HIDDEN SURPRISES.",
     "Free doorstep delivery and collection in eligible areas.",
     "Check Your Area",
     "/#area",
@@ -89,14 +94,14 @@ export const launchSlides = [
     "/rent",
   ],
   [
-    "SEVEN DAYS. UNLIMITED POSSIBILITIES.",
+    "7 DAYS OF NEXT-GEN GAMING",
     "{week} for a week · {average} per day",
     "Explore Weekly Plan",
     "/rent?days=7",
   ],
   [
-    "UPGRADE YOUR EXPERIENCE.",
-    "Extra controllers and games on enquiry.",
+    "UPGRADE YOUR SETUP",
+    "Check your dates for extra controllers. Monitors and games on enquiry.",
     "Explore Add-ons",
     "/addons",
   ],
@@ -106,21 +111,23 @@ export const launchSlides = [
   copy,
   cta,
   url,
-  image: "/promo" + (i + 1) + ".webp",
-  mobile: "/promo" + (i + 1) + "-sm.webp",
+  image:
+    ([1, 2, 4, 5].includes(i) ? "/campaign" : "/promo") + (i + 1) + ".webp",
+  mobile:
+    ([1, 2, 4, 5].includes(i) ? "/campaign" : "/promo") + (i + 1) + "-sm.webp",
   position: i + 1,
   from: "2026-01-01",
-  until: "2027-01-05",
+  until: rentalWindow.latestReturn,
   enabled: i !== 3,
   rightsVerified: false,
 }));
 export const website = {
-  headline: "DON'T BUY IT. RENT IT. GAME ON.",
+  headline: "YOUR NEXT GAMING UPGRADE. DELIVERED.",
   intro:
-    "Experience next-generation gaming from the comfort of your home. Rent a PS5 with flexible packages and free doorstep delivery.",
+    "Free delivery and collection in eligible Pune areas. Each rental day gives you a full 24 hours.",
   hero: "/rentals.webp",
   mobileHero: "/rentals-sm.webp",
-  instagram: "itz._gg_",
+  instagram: instagramHandle,
   contact: "For rental help, send an enquiry or message us on Instagram.",
   announcement: "",
   campaign: "New Year Gaming Special",
@@ -155,11 +162,12 @@ export const website = {
 export const controls = {
   opens: "2026-12-28",
   closes: "2027-01-05",
-  earliest: "2026-12-28",
-  latestReturn: "2027-01-05",
+  ...rentalWindow,
+  manualFallback: false,
+  gtaVerified: false,
   maxDays: 7,
-  handoverTimes: "10:00,14:00,18:00",
-  collectionTimes: "10:00,14:00,18:00",
+  handoverTimes: "10:00,12:00,14:00,18:00",
+  collectionTimes: "10:00,12:00,14:00,18:00",
   bufferMinutes: 120,
   holdMinutes: 30,
   deliveryEnabled: false,
@@ -195,6 +203,7 @@ export type Area = {
   enabled: boolean;
 };
 export type Shop = {
+  automatic?: boolean;
   products: Product[];
   website: typeof website;
   slides: typeof launchSlides;
@@ -232,17 +241,46 @@ export const stages = [
   "Completed",
 ];
 export const ended = ["Expired", "Rejected", "Cancelled", "Completed"];
-export const supportTopics = [
+export function requestStatus(r: { topic: string; status: string }) {
+  return r.topic === "Feedback"
+    ? r.status === "Completed"
+      ? "Resolved"
+      : r.status === "Declined"
+        ? "Rejected"
+        : r.status
+    : r.status;
+}
+export const feedbackAreas = [
+  "Website",
+  "Booking",
+  "Delivery",
+  "Equipment",
+  "Payment",
+  "Customer support",
+  "Other",
+];
+export const publicTopics = [
   "Game or accessory",
   "Delivery area",
   "Waitlist",
   "Support",
+  "Feedback",
+];
+export const supportTopics = [
+  ...publicTopics,
   "Extension",
   "Reschedule",
   "Cancellation",
 ];
-export const api = async (action: string, data: object = {}) => {
+export const api = async (
+  action: string,
+  data: object = {},
+  signal?: AbortSignal,
+) => {
   const res = await fetch("/api/rentals", {
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(20000)])
+      : AbortSignal.timeout(20000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...data, action }),

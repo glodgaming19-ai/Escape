@@ -8,8 +8,12 @@ const titles: Record<string, string> = {
   plans: "Rental Plans",
   offers: "Offers",
   addons: "Add-ons",
+  faq: "Frequently asked questions",
+  confirmation: "Rental request",
+  payment: "Payment status",
   guide: "How It Works",
   track: "Track Order",
+  feedback: "Share feedback",
   contact: "Contact",
   policies: "Rental policies",
   rent: "Rent a console",
@@ -20,7 +24,12 @@ export async function generateMetadata({ params }: Props) {
   const { section } = await params;
   return {
     title: Object.hasOwn(titles, section) ? titles[section] : "Escape",
-    robots: ["rent", "track"].includes(section)
+    alternates: { canonical: "/" + section },
+    description: Object.hasOwn(titles, section)
+      ? titles[section] +
+        " for Escape Gaming Arena console rentals in Pune. Check dates, eligible delivery areas and rental terms."
+      : undefined,
+    robots: ["rent", "track", "payment", "confirmation"].includes(section)
       ? { index: false, follow: false }
       : undefined,
   };

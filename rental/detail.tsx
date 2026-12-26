@@ -1,6 +1,15 @@
 "use client";
 import { useState } from "react";
-import { api, money, stamp, stages, ended, ist, dateKey } from "./catalog";
+import {
+  requestStatus,
+  api,
+  money,
+  stamp,
+  stages,
+  ended,
+  ist,
+  dateKey,
+} from "./catalog";
 import { balance, charge } from "./ledger";
 import { Order, State, Ticket } from "./engine";
 import { orderMargin } from "./finance";
@@ -12,12 +21,17 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
   return (
     <details>
       <summary>
-        {r.topic} · {r.name} · {r.status}
+        {r.topic} · {r.name} · {requestStatus(r)}
       </summary>
       <p>
+        {r.rating && (
+          <strong>
+            {r.rating}/5 · {r.area} ·{" "}
+          </strong>
+        )}
         {r.id} · {stamp(r.created)} · {r.email} · {r.order}
       </p>
-      {!r.order && r.topic === "Game or accessory" && (
+      {!r.order && ["Game or accessory", "Waitlist"].includes(r.topic) && (
         <form
           className="row"
           onSubmit={(e) => {
@@ -29,9 +43,34 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
           <button className="icon">Link order</button>
         </form>
       )}
+      {r.topic === "Waitlist" && (
+        <div className="row">
+          <a
+            className="icon"
+            href={
+              "mailto:" +
+              encodeURIComponent(r.email) +
+              "?subject=Escape%20rental%20availability"
+            }
+          >
+            Contact customer
+          </a>
+          <a className="icon" href="/rent" target="_blank" rel="noopener">
+            Check dates & create order
+          </a>
+        </div>
+      )}
       <p>
         {r.details} {r.topic === "Extension" && r.days + " extra days"}
       </p>
+      {r.thread?.map((m, i) => (
+        <p key={i}>
+          <b>
+            {m.from} · {stamp(m.at)}
+          </b>{" "}
+          {m.message}
+        </p>
+      ))}
       <form
         className="stack"
         onSubmit={(e) => {
@@ -49,45 +88,67 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
           <textarea name="response" defaultValue={r.response} />
         </label>
         <div className="two">
-          <label>
-            Quote (₹)
-            <input
-              name="amount"
-              type="number"
-              min="0"
-              step=".01"
-              defaultValue={r.amount / 100}
-              required
-            />
-          </label>
-          <label>
-            Approved inventory kind
-            <input name="kind" defaultValue={r.kind} />
-          </label>
+          {r.topic === "Feedback" ? (
+            <>
+              <input type="hidden" name="amount" value="0" />
+              <input type="hidden" name="kind" value="" />
+            </>
+          ) : (
+            <>
+              <label>
+                Quote (₹)
+                <input
+                  name="amount"
+                  type="number"
+                  min="0"
+                  step=".01"
+                  defaultValue={r.amount / 100}
+                  required
+                />
+              </label>
+              <label>
+                Approved inventory kind
+                <input name="kind" defaultValue={r.kind} />
+              </label>
+            </>
+          )}
           <label>
             Request status
             <select
               name="status"
               defaultValue={r.status === "New" ? "Reviewing" : r.status}
             >
-              {[
-                "Reviewing",
-                "Quoted",
-                "Accepted",
-                "Scheduled",
-                "Completed",
-                "Rejected",
-              ].map((v) => (
-                <option key={v}>{v}</option>
+              {(r.topic === "Feedback"
+                ? [
+                    "Reviewing",
+                    "Awaiting customer response",
+                    "Completed",
+                    "Rejected",
+                    "Declined",
+                  ]
+                : [
+                    "Reviewing",
+                    "Quoted",
+                    "Accepted",
+                    "Scheduled",
+                    "Completed",
+                    "Rejected",
+                  ]
+              ).map((v) => (
+                <option key={v} value={v}>
+                  {requestStatus({ topic: r.topic, status: v })}
+                </option>
               ))}
             </select>
           </label>
         </div>
-        <small>
-          For linked extensions and accepted equipment quotes, Scheduled updates
-          the order and reserves inventory. Process other changes on the order
-          itself.
-        </small>
+        {r.topic !== "Feedback" && (
+          <small>
+            For linked extensions and accepted equipment quotes, Scheduled
+            updates the order and reserves inventory. Process other changes on
+            the order itself.
+          </small>
+        )}
         <button className="btn">Update request</button>
       </form>
     </details>
@@ -131,6 +192,46 @@ export function Detail({
         <b>{o.id}</b>
         <strong>{o.status}</strong>
       </div>
+      {o.gateway && (
+        <article className="panel stack">
+          <b>
+            FamGateway · {o.gateway.state} · {money(o.gateway.amount)}
+          </b>
+          <span>
+            Order {o.gateway.id || "unconfirmed"} · {stamp(o.gateway.started)}
+          </span>
+          {o.gateway.reason && (
+            <strong>
+              {o.gateway.reason} · Check merchant transactions before taking
+              further payment.
+            </strong>
+          )}
+          {o.gateway.utr && (
+            <span>
+              UTR {o.gateway.utr} · {o.gateway.transaction}
+            </span>
+          )}
+          {o.gateway.id && !o.gateway.utr && (
+            <button
+              className="icon"
+              disabled={busy}
+              onClick={async () => {
+                wait(true);
+                try {
+                  await api("reconcile", { id: o.id });
+                  location.reload();
+                } catch (e) {
+                  alert((e as Error).message);
+                } finally {
+                  wait(false);
+                }
+              }}
+            >
+              Verify with FamGateway
+            </button>
+          )}
+        </article>
+      )}
       <div className="two">
         <article className="panel stack">
           <h3>{c.name}</h3>
@@ -340,6 +441,7 @@ export function Detail({
         {o.payments.map((p) => (
           <p key={p.reference}>
             {stamp(p.at)} · {p.type} · {money(p.amount)} · {p.reference} ·{" "}
+            {p.settles && "settles " + p.settles + " · "}
             {p.method} · {p.verified ? "Verified" : "Unverified"} {p.evidence}
           </p>
         ))}
@@ -352,6 +454,7 @@ export function Detail({
             if (
               await run("payment", {
                 ...v,
+                settles: v.settles || undefined,
                 amount: Math.round(+v.amount * 100),
                 verified: !!v.verified,
               })
@@ -370,6 +473,8 @@ export function Detail({
                   "Deposit refund",
                   "Deduction",
                   "Pending refund",
+                  "Processing",
+                  "Cancelled",
                   "Failed",
                 ].map((x) => (
                   <option key={x}>{x}</option>
@@ -395,6 +500,25 @@ export function Detail({
               <input name="reference" required />
             </label>
           </div>
+          {b.pending > 0 && (
+            <label>
+              Pending refunds · {money(b.pending)}
+              <select name="settles">
+                <option value="">
+                  Choose a reference when recording a refund
+                </option>
+                {o.payments
+                  .filter((p) => p.type === "Pending refund")
+                  .map((p) => (
+                    <option key={p.reference} value={p.reference}>
+                      {p.reference} · {money(p.amount - (p.settledAmount || 0))}{" "}
+                      left
+                    </option>
+                  ))}
+              </select>
+              Use a new transaction reference for the verified refund.
+            </label>
+          )}
           <label>
             Evidence and reconciliation notes
             <input name="evidence" />
@@ -403,6 +527,11 @@ export function Detail({
             <input type="checkbox" name="verified" />I verified this entry
             against the transaction or reviewed evidence.
           </label>
+          <small>
+            Processing, cancelled and failed attempts never count as receipts.
+            Give each attempt a unique internal reference. Enter the real
+            transaction reference only after independent verification.
+          </small>
           <button className="btn">Record entry</button>
         </form>
       </details>

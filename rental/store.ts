@@ -1,3 +1,7 @@
+import { reservationsReleased } from "../lib/deployment";
+import { currentInstagram } from "../lib/site";
+import { enabled } from "./gateway";
+import { measure } from "./monitor";
 import { db } from "../lib/db";
 import { defaults, check, shop } from "./config";
 import { State, Ticket, expire } from "./engine";
@@ -14,8 +18,15 @@ async function inbox() {
   if (error) throw Error("Inbox unavailable");
   return data.map((x) => x.custom_details as Ticket);
 }
-export async function readState() {
-  const { data, error } = await db().rpc("rental_read");
+export async function readState(mode = "full", ref = ""): Promise<State> {
+  const started = performance.now();
+  const { data, error } =
+    mode === "full"
+      ? await db().rpc("rental_read")
+      : await db().rpc("rental_view", { mode, ref });
+  measure("db." + mode, performance.now() - started, error ? 503 : 200);
+  if (mode !== "full" && ["PGRST202", "42883"].includes(error?.code || ""))
+    return readState("full");
   if (error?.code === "PGRST202" || error?.code === "42883") {
     const requests = await inbox();
     return {
@@ -33,21 +44,59 @@ export async function readState() {
   }
   const state = data as State;
   state.config ??= structuredClone(defaults);
-  if (!state.revision) {
+  // Existing V2 JSON configurations predate the owner's opt-ins.
+  state.config.settings.manualFallback ??= false;
+  state.config.settings.gtaVerified ??= false;
+  const website = state.config.website;
+  website.instagram = currentInstagram(website.instagram);
+  if (!state.revision && mode === "full") {
     const stored = new Set(state.requests.map((t) => t.id));
     state.requests.push(...(await inbox()).filter((t) => !stored.has(t.id)));
   }
+  // Read-only projections omit the timeline. Expiry still applies to availability.
+  for (const order of state.orders) order.history ??= [];
   expire(state, Date.now());
   return state;
 }
-export async function storefront() {
-  try {
+// Keep only the public projection. A new configuration invalidates any pending read.
+type PublicShop = ReturnType<typeof shop>;
+let cached: { until: number; catalogue: PublicShop } | undefined;
+let pending: Promise<PublicShop> | undefined;
+let version = 0;
+async function readCatalogue(current: number) {
+  const started = performance.now();
+  for (let attempt = 0; attempt < 2; attempt++) {
     const { data, error } = await db().rpc("rental_catalog");
-    if (error) return baseShop;
-    return shop(data || defaults, Date.now());
-  } catch {
-    return baseShop;
+    if (!error) {
+      const catalogue = shop(data || defaults, Date.now());
+      if (!reservationsReleased()) catalogue.settings.paused = true;
+      catalogue.automatic =
+        reservationsReleased() && enabled() && (await db().rpc("rental_gateway_ready")).data === true;
+      if (current === version)
+        cached = { until: Date.now() + 15000, catalogue };
+      measure("catalog.miss", performance.now() - started);
+      return catalogue;
+    }
+    if (attempt || error.code === "PGRST202" || error.code === "42883") break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
+  measure("catalog.miss", performance.now() - started, 503);
+  return baseShop;
+}
+export async function storefront() {
+  if (cached && cached.until > Date.now()) {
+    measure("catalog.hit", 0);
+    return cached.catalogue;
+  }
+  if (!pending) {
+    const current = version;
+    pending = readCatalogue(current)
+      .catch(() => baseShop)
+      .finally(() => {
+        if (current === version) pending = undefined;
+      });
+  }
+  return pending;
 }
 export async function commit(
   s: State,
@@ -79,6 +128,11 @@ export async function commit(
     event_name: event,
     subject: target,
   });
+  if (event === "configure" || event === "pause") {
+    version++;
+    pending = undefined;
+    cached = undefined;
+  }
   if (error) console.error("Rental transaction", error.code);
   check(
     data === true,

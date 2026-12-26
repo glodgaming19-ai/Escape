@@ -18,7 +18,7 @@ const { bookingEmail, verificationEmail, deliveryTestEmail } =
   await import("../lib/email-templates.ts");
 hooks.deregister();
 
-const origin = "https://escape.glodcore.in";
+const origin = "https://www.glodcore.in";
 const key = "a".repeat(64);
 const booking = {
   reference: "ESC-EXAMPLE",

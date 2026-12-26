@@ -108,6 +108,10 @@ const labels: Record<string, string> = {
   latestReturn: "Latest return",
   deadline: "Supplier return deadline (IST)",
   paused: "Stop new orders",
+  manualFallback:
+    "Emergency manual checkout (owner only) • online gateway unavailable",
+  gtaVerified:
+    "Commercial GTA VI access confirmed (owner only) • PS5 kit must include PS5,CONTROLLER,GTA6",
   bufferMinutes: "Turnaround buffer in minutes",
   holdMinutes: "Request hold in minutes",
   policiesApproved: "Adult owner has approved the terms",

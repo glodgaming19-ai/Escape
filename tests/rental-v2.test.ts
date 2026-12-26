@@ -10,6 +10,7 @@ import {
   tracking,
   adminChange,
   enquiry,
+  followUp,
   expire,
   area,
   allocate,
@@ -25,13 +26,17 @@ function setup(): State {
   const config = structuredClone(defaults);
   Object.assign(config.settings, {
     paused: false,
+    earliest: "2026-12-28",
+    manualFallback: true,
+    gtaVerified: true,
     deliveryEnabled: true,
     policiesApproved: true,
   });
+  config.products[0].kit = "PS5,CONTROLLER,GTA6";
   config.areas = [
     { pin: "411001", locality: "Test area", distanceKm: 5, enabled: true },
   ];
-  config.inventory = ["PS5", "CONTROLLER", "GAME", "CONTROLLER"].map(
+  config.inventory = ["PS5", "CONTROLLER", "GTA6", "CONTROLLER"].map(
     (kind, i) => ({
       kind,
       id: "unit" + i,
@@ -302,6 +307,81 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
         "utf8",
       ),
     );
+    await db.exec(
+      "create schema auth;create table auth.users(id uuid primary key);create table profiles(id uuid primary key,role text)",
+    );
+    const existing = {
+      id: "archived",
+      status: "Completed",
+      customer: { name: "Archive" },
+      payments: [
+        {
+          reference: "Before-V21",
+          amount: 10000,
+          verified: true,
+          type: "Rental",
+        },
+      ],
+    };
+    await db.query(
+      "insert into rental_records(kind,id,detail) values('orders','archived',$1)",
+      [JSON.stringify(existing)],
+    );
+    const checkSql = await readFile("docs/domain-preflight.sql", "utf8");
+    assert.equal(
+      (await db.query<{ v21_staff: boolean }>(checkSql)).rows[0].v21_staff,
+      false,
+    );
+    await db.exec(
+      await readFile(
+        "docs/pending-sql/20261226000000_rental_operations.sql",
+        "utf8",
+      ),
+    );
+    assert.ok(
+      Object.values(
+        (await db.query<Record<string, boolean>>(checkSql)).rows[0],
+      ).every(Boolean),
+    );
+    const access = (
+      await db.query<Record<string, boolean>>(
+        await readFile("docs/verify-rental-access.sql", "utf8"),
+      )
+    ).rows[0];
+    assert.ok(Object.values(access).every(Boolean), JSON.stringify(access));
+    assert.deepEqual(
+      (
+        await db.query<{ detail: unknown }>(
+          "select detail from rental_records where id='archived'",
+        )
+      ).rows[0].detail,
+      existing,
+    );
+    assert.equal(
+      (
+        await db.query<{ order_id: string }>(
+          "select order_id from rental_payment_refs where reference='before-v21'",
+        )
+      ).rows[0].order_id,
+      "archived",
+    );
+    const owner = "00000000-0000-4000-8000-000000000001",
+      member = "00000000-0000-4000-8000-000000000002";
+    await db.query("insert into auth.users values($1),($2)", [owner, member]);
+    await db.query("insert into rental_staff values($1,'owner')", [owner]);
+    await db.query("select rental_assign($1,$2,'support')", [owner, member]);
+    await assert.rejects(
+      db.query("select rental_assign($1,$2,'admin')", [member, owner]),
+    );
+    await db.query("select rental_assign($1,$2,'revoked')", [owner, member]);
+    assert.equal(
+      (
+        await db.query<{ role: string }>("select rental_role($1) role", [
+          member,
+        ])
+      ).rows[0].role,
+      "revoked",
+    );
     const s = setup();
     createOrder(s, request, now);
     const commit = async (v: number) =>
@@ -313,6 +393,30 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
       ).rows[0].ok;
     assert.equal(await commit(0), true);
     assert.equal(await commit(0), false);
+    const lookup = await db.query<{ data: { count: number } }>(
+      "select rental_orders_page('test','','2026-12-28',0) data",
+    );
+    assert.equal(lookup.rows[0].data.count, 1);
+    s.orders[0].payments.push({
+      reference: "Receipt42",
+      method: "Cash",
+      verified: true,
+      at: now,
+      amount: 99900,
+      type: "Rental",
+      evidence: "",
+    });
+    await db.query(
+      "update rental_records set detail=$1 where kind='orders' and id<>'archived'",
+      [JSON.stringify(s.orders[0])],
+    );
+    await assert.rejects(
+      db.query("insert into rental_records values('orders','collision',$1)", [
+        JSON.stringify(s.orders[0]),
+      ]),
+      { code: "23505" },
+    );
+    s.orders[0].payments = [];
     s.orders.push({ ...s.orders[0], id: "other" });
     await assert.rejects(commit(1), { code: "23P01" });
     assert.equal(
@@ -323,10 +427,562 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
       ).rows[0].revision,
       1,
     );
+    for (const mode of ["overview", "calendar"]) {
+      const result = await db.query("select rental_view($1)", [mode]);
+      assert.ok(!JSON.stringify(result.rows).includes(request.customer.email));
+    }
+    await db.exec(
+      await readFile(
+        "docs/pending-sql/20261227000000_rental_gateway.sql",
+        "utf8",
+      ),
+    );
+    const result = await db.query<Record<string, boolean>>(
+      await readFile("docs/verify-rental-gateway.sql", "utf8"),
+    );
+    assert.ok(Object.values(result.rows[0]).every(Boolean));
+    await db.exec("set role service_role");
+    assert.equal(
+      (
+        await db.query<{ ready: boolean }>(
+          "select rental_gateway_ready() ready",
+        )
+      ).rows[0].ready,
+      true,
+    );
+    await db.exec("reset role");
+    const attempt = {
+      id: "fg_PQRS0123",
+      transaction: "TXN100",
+      utr: "123456789012",
+    };
+    const insert = (key: string, g: object) =>
+      db.query("insert into rental_records values('orders',$1,$2)", [
+        key,
+        JSON.stringify({ gateway: g, payments: [] }),
+      ]);
+    await insert("gateway-test", attempt);
+    for (const [key, value] of Object.entries(attempt))
+      await assert.rejects(insert("duplicate-" + key, { [key]: value }), {
+        code: "23505",
+      });
     await db.exec("set role anon");
+    await assert.rejects(db.query("select rental_gateway_ready()"));
+    await assert.rejects(db.query("select rental_view('overview')"));
+    await assert.rejects(db.query("select * from rental_staff"));
     await assert.rejects(db.query("select rental_read()"));
     await assert.rejects(db.query("select * from rental_records"));
   } finally {
     await db.close();
   }
+});
+test("resubmission replays the private receipt and creates each enquiry once", () => {
+  const s = setup(),
+    input = {
+      ...request,
+      requestKey: crypto.randomUUID(),
+      monitor: true,
+      gamesRequested: "Football",
+    };
+  const first = createOrder(s, input, now);
+  assert.deepEqual(createOrder(s, input, now + 500), first);
+  assert.equal(s.orders.length, 1);
+  assert.equal(s.requests.length, 2);
+  assert.ok(s.requests.every((t) => t.order === first.id));
+  assert.throws(() => createOrder(s, { ...input, monitor: false }, now));
+  assert.ok(!JSON.stringify(tracking(s, s.orders[0])).includes("requestHash"));
+});
+test("stock, unrelated blocks, date cutoff and waitlist gates use the requested interval", () => {
+  const s = setup(),
+    input = { product: "PS5", days: 3 };
+  Object.assign(s.config.addons[0], {
+    enabled: true,
+    approved: true,
+    cost: 20000,
+  });
+  let result = calendar(s, input, now);
+  assert.equal(result.extras[start].extra, 1);
+  assert.equal(result.dates.at(-1)?.outside, true);
+  assert.equal(result.waitlist, false);
+  createOrder(s, request, now);
+  s.config.inventory = s.config.inventory.filter((x) => x.kind !== "GTA6");
+  result = calendar(s, input, now);
+  assert.ok(result.diagnostics.includes("GTA6 • missing units"));
+  assert.ok(!result.dates.some((d) => d.reserved));
+  assert.ok(result.waitlist);
+  s.config.settings.paused = true;
+  assert.equal(calendar(s, input, now).waitlist, false);
+});
+
+test("order acceptance is independent of available inventory and follows the server clock", () => {
+  const s = setup();
+  assert.equal(calendar(s, request, now).closed, "");
+  assert.match(calendar(s, request, now - day).closed, /open/);
+  s.config.settings.paused = true;
+  const result = calendar(s, request, now);
+  assert.match(result.closed, /paused/);
+  assert.ok(result.dates.some((d) => d.times.length));
+  assert.equal(result.waitlist, false);
+  assert.throws(() => createOrder(s, request, now), /paused/);
+});
+
+test("pending refunds reserve funds and verified settlements target the right request", () => {
+  const s = setup(),
+    { id } = createOrder(s, request, now),
+    order = s.orders[0];
+  const act = (op: string, value?: unknown) =>
+    adminChange(s, { op, id, value }, now);
+  const record = (
+    type: string,
+    amount: number,
+    reference: string,
+    settles?: string,
+  ) =>
+    act("payment", {
+      type,
+      amount,
+      reference,
+      settles,
+      verified: true,
+      evidence: "",
+      method: "UPI",
+    });
+  act("verify", "phone");
+  act("transition", { status: "Approved" });
+  record("Rental", 99900, "original");
+  assert.equal(order.status, "Confirmed");
+  record("Pending refund", 40000, "request1");
+  record("Pending refund", 40000, "request2");
+  assert.throws(() => record("Pending refund", 20000, "over"));
+  assert.throws(() => act("transition", { status: "Preparing" }));
+  assert.throws(() => record("Refund", 40000, "no-link"));
+  assert.throws(() => record("Refund", 40000, "invalid", "other"));
+  record("Refund", 10000, "part", "request2");
+  assert.equal(balance(order).pending, 70000);
+  assert.equal(balance(order).revenue, 89900);
+  assert.throws(() => record("Refund", 31000, "too-much", "request2"));
+  record("Refund", 30000, "final", "request2");
+  assert.equal(order.payments[1].type, "Pending refund");
+  assert.equal(order.payments[2].type, "Refund reconciled");
+  assert.equal(balance(order).pending, 40000);
+  assert.throws(() => record("Refund", 1, "again", "request2"));
+  assert.ok(!JSON.stringify(tracking(s, order)).includes("request2"));
+});
+
+test("private feedback validates scores and cannot change equipment or finances", () => {
+  const s = setup(),
+    input = {
+      topic: "Feedback",
+      name: "Visitor",
+      email: "visitor@example.test",
+      rating: 4,
+      area: "Website",
+      details: "More pictures please",
+    };
+  for (const rating of [0, 6, 2.5, undefined])
+    assert.throws(() => enquiry(s, { ...input, rating }, now));
+  assert.throws(() => enquiry(s, { ...input, area: "unknown" }, now));
+  assert.throws(() => enquiry(s, { ...input, topic: "Cancellation" }, now));
+  const { id } = enquiry(s, input, now);
+  assert.equal(s.requests[0].rating, 4);
+  assert.ok(!JSON.stringify(shop(s.config, now)).includes(input.details));
+  const reply = {
+    status: "Completed",
+    amount: 0,
+    response: "Thanks",
+    kind: "",
+  };
+  const update = (value: unknown) =>
+    adminChange(s, { op: "request", value, id }, now);
+  assert.throws(() => update({ ...reply, amount: 100 }));
+  assert.throws(() => update({ ...reply, status: "Scheduled" }));
+  update(reply);
+  assert.equal(s.requests[0].response, "Thanks");
+  assert.equal(s.orders.length, 0);
+});
+
+test("noon across New Year, collection mismatch and unrelated waitlist dates", () => {
+  const s = setup(),
+    noon = ist("2026-12-29", "12:00");
+  Object.assign(s.config.settings, {
+    handoverTimes: "12:00,18:00",
+    collectionTimes: "12:00",
+  });
+  const input = { ...request, start: noon, days: 3, expected: 279900 };
+  assert.deepEqual(
+    calendar(s, input, now).dates.find((x) => x.date === "2026-12-29")?.times,
+    [noon],
+  );
+  createOrder(s, input, now);
+  assert.equal(s.orders[0].end, ist("2027-01-01", "12:00"));
+  s.config.inventory = [];
+  const w = {
+    topic: "Waitlist",
+    product: "PS5",
+    days: 1,
+    desired: "2026-12-29",
+    details: "Please notify",
+    name: "Tester",
+    email: "tester@example.test",
+  };
+  assert.throws(() => enquiry(s, w, noon + 1));
+  enquiry(s, { ...w, desired: "2026-12-30" }, noon + 1);
+  assert.equal(s.orders.length, 1);
+  assert.equal(s.requests[0].amount, 0);
+});
+test("order-linked feedback needs a private key, resists repeats and cannot be re-linked", () => {
+  const s = setup(),
+    access = createOrder(s, request, now);
+  const data = {
+    ...access,
+    topic: "Feedback",
+    rating: 5,
+    area: "Delivery",
+    details: "Clear instructions",
+  };
+  assert.throws(() => enquiry(s, { ...data, token: "invalid" }, now));
+  const receipt = enquiry(s, data, now);
+  assert.throws(() => enquiry(s, data, now + 10), /already received/);
+  assert.throws(() =>
+    adminChange(s, { op: "link", id: receipt.id, value: access.id }, now),
+  );
+  assert.equal(s.requests.length, 1);
+  assert.equal(s.orders[0].payments.length, 0);
+  assert.equal(tracking(s, s.orders[0]).requests[0].rating, 5);
+});
+test("manual attempts never release an unpaid rental or count as verified receipts", () => {
+  const s = setup(),
+    { id } = createOrder(s, request, now),
+    o = s.orders[0];
+  const act = (op: string, value: unknown) =>
+    adminChange(s, { op, id, value }, now);
+  act("verify", "phone");
+  act("transition", { status: "Approved" });
+  for (const type of ["Processing", "Failed", "Cancelled"]) {
+    act("payment", {
+      type,
+      amount: 99900,
+      method: "UPI",
+      reference: type,
+      evidence: "",
+      verified: true,
+    });
+    assert.equal(balance(o).revenue, 0);
+    assert.equal(balance(o).paid, false);
+    assert.equal(balance(o).status, "Payment " + type.toLowerCase());
+    assert.equal(o.payments.at(-1)?.verified, false);
+  }
+});
+
+import { permittedDatabase } from "../lib/deployment";
+test("previews reject inherited production variables and production rejects staging", () => {
+  const prod = "https://ljmjxhjummdkqsyvjeaj.supabase.co",
+    staging = "https://abcdefghijklmnopqrst.supabase.co";
+  assert.ok(permittedDatabase(prod, "production"));
+  assert.ok(!permittedDatabase(prod + "/", "preview"));
+  assert.ok(!permittedDatabase(prod.toUpperCase(), "preview"));
+  assert.ok(permittedDatabase(staging, "preview"));
+  assert.ok(!permittedDatabase(staging, "production"));
+  assert.ok(!permittedDatabase("http://127.0.0.1", "preview"));
+});
+test("launch dates, advance orders, verified game, seven days and inspection cutoff", () => {
+  const s = setup();
+  const a = ist("2026-12-30", "12:00"),
+    b = ist("2027-01-06", "12:00");
+  const cfg = s.config;
+  cfg.settings.earliest = defaults.settings.earliest;
+  Object.assign(cfg.suppliers[0], {
+    until: "2027-01-06",
+    deadline: "2027-01-06T14:00:00+05:30",
+  });
+  const input = { ...request, start: a, days: 7, expected: 619900 };
+  const dates = () => calendar(s, input, now).dates;
+  assert.equal(dates()[0].date, "2026-12-30");
+  assert.ok(dates()[0].times.includes(a));
+  assert.ok(!dates()[0].times.includes(a + 7200000));
+  assert.equal(dates()[1].status, "Outside rental period");
+  assert.equal(shop(cfg, now).products[0].name, "PS5 + GTA VI Rental Bundle");
+  cfg.inventory[2].kind = "GAME";
+  assert.doesNotMatch(shop(cfg, now).products[0].name, /GTA/);
+  assert.throws(() => createOrder(s, input, now));
+  cfg.inventory[2].kind = "GTA6";
+  cfg.settings.gtaVerified = false;
+  assert.throws(() => createOrder(s, input, now), /permission/);
+  cfg.settings.gtaVerified = true;
+  cfg.settings.manualFallback = false;
+  assert.throws(() => createOrder(s, input, now), /checkout/);
+  assert.equal(s.orders.length, 0);
+  cfg.settings.manualFallback = true;
+  cfg.inventory[2].state = "Maintenance";
+  assert.equal(dates()[0].status, "Maintenance");
+  cfg.inventory[2].state = "Ready";
+  createOrder(s, input, now);
+  assert.equal(s.orders[0].end, b);
+  assert.equal(s.orders[0].title, "PS5 + GTA VI Rental Bundle");
+  assert.equal(
+    s.orders[0].agreement.conditions,
+    shop(cfg, now).products[0].conditions,
+  );
+  assert.equal(dates()[0].status, "Temporarily reserved");
+  expire(s, now + 31 * 60000);
+  assert.equal(dates()[0].status, "Available");
+  cfg.products[0].plans[0].price = 100001;
+  assert.throws(() => validate(cfg), /approved/);
+  assert.throws(
+    () => createOrder(s, { ...request, start: a, expected: 100001 }, now),
+    /pricing/,
+  );
+});
+test("private feedback threads require matching credentials and cannot book or charge", () => {
+  const s = setup(),
+    v = enquiry(
+      s,
+      {
+        topic: "Feedback",
+        area: "Payment",
+        rating: 3,
+        name: "Customer",
+        email: "guest@example.test",
+        details: "I have a question",
+      },
+      now,
+    );
+  const data = { ...v, ticket: v.id, message: "More details" };
+  assert.throws(() => followUp(s, { ...data, token: "wrong" }, now));
+  const reply = (status: string) =>
+    adminChange(
+      s,
+      {
+        op: "request",
+        id: v.id,
+        value: { status, response: "How can we help?", amount: 0, kind: "" },
+      },
+      now,
+    );
+  reply("Awaiting customer response");
+  followUp(s, data, now + 1);
+  assert.equal(s.requests[0].thread?.length, 2);
+  assert.throws(() => followUp(s, data, now + 2));
+  reply("Completed");
+  assert.throws(() => followUp(s, { ...data, message: "another" }, now + 3));
+  assert.equal(s.orders.length, 0);
+});
+
+import {
+  applyProof,
+  reserve,
+  openSession,
+  verify,
+  proof,
+  signedNotice,
+  enabled,
+} from "../rental/gateway";
+import { famGatewayConfig } from "../lib/famgateway-config";
+import { createHmac, randomUUID } from "node:crypto";
+const mockConfig = famGatewayConfig({
+  NODE_ENV: "test",
+  FAMGATEWAY_API_KEY: randomUUID(),
+  ESCAPE_UPI_ID: "merchant@fam",
+  SITE_URL: "https://example.test",
+});
+const providerID = "fg_DYCBZH5D";
+function automatic() {
+  const s = setup();
+  s.config.settings.manualFallback = false;
+  s.config.products[0].deposit = 50000;
+  createOrder(
+    s,
+    { ...request, requestKey: randomUUID(), expected: 149900 },
+    now,
+    true,
+  );
+  const o = s.orders[0];
+  reserve(o, now);
+  return { s, o, g: o.gateway! };
+}
+function created(payable = "1499.00") {
+  return {
+    status: "success",
+    data: {
+      order_id: providerID,
+      upi_id: "merchant@fam",
+      amount: "1499",
+      payable_amount: payable,
+      checkout_url: "https://famgateway.in/pay.php?order_id=" + providerID,
+      qr_url: "https://famgateway.in/api/qr-image.php?order_id=" + providerID,
+      upi_intent:
+        "upi://pay?pa=merchant@fam&pn=FamPay&tr=" +
+        providerID +
+        "&tn=" +
+        providerID +
+        "&am=" +
+        payable +
+        "&cu=INR",
+      created_at_ist: "28-12-2026 08:00:00",
+      expires_at_ist: "28-12-2026 08:10:00",
+    },
+  };
+}
+const noticePayload = {
+  event: "payment.success",
+  order_id: providerID,
+  amount: "1499.00",
+  payable_amount: "1499.00",
+  status: "success",
+  transaction_id: "TXN_1234567890",
+  utr: "428712345678",
+};
+function signed(data: object) {
+  const raw = Buffer.from(JSON.stringify(data));
+  return signedNotice(
+    raw,
+    createHmac("sha256", mockConfig.apiKey).update(raw).digest("hex"),
+    mockConfig.apiKey,
+  );
+}
+test("automatic UPI checkout binds amount, hold, confirmation, deposit, invoice and webhook replay", async () => {
+  const { s, o, g } = automatic();
+  assert.equal(enabled({ NODE_ENV: "test" }), false);
+  assert.throws(() =>
+    adminChange(
+      s,
+      { id: o.id, op: "transition", value: { status: "Approved" } },
+      now,
+    ),
+  );
+  let sent: any;
+  const attempt = await openSession(
+    g,
+    mockConfig,
+    async (url, options) => {
+      sent = { url: String(url), body: JSON.parse(String(options?.body)) };
+      return Response.json(created());
+    },
+    () => now,
+  );
+  assert.deepEqual(sent, {
+    url: "https://famgateway.in/api/create-order",
+    body: {
+      amount: 1499,
+      webhook_url: "https://example.test/api/famgateway/webhook",
+      redirect_url: "https://example.test/payment",
+    },
+  });
+  assert.equal(attempt.state, "pending");
+  assert.equal(attempt.deadline, now + 600000);
+  o.gateway = attempt;
+  const event = signed(noticePayload);
+  assert.ok(event.kind === "live");
+  let verified = false;
+  const v = await verify(attempt, mockConfig.apiKey, event, async (url) => {
+    const u = new URL(String(url));
+    verified =
+      u.hostname === "famgateway.in" &&
+      u.pathname === "/api/verify-order.php" &&
+      u.searchParams.get("api_key") === mockConfig.apiKey &&
+      u.searchParams.get("order_id") === providerID;
+    return Response.json(noticePayload);
+  });
+  assert.ok(verified);
+  assert.ok(applyProof(s, o, v, now + 1000));
+  assert.equal(o.status, "Confirmed");
+  assert.equal(o.verified, false);
+  assert.equal(balance(o).revenue, 99900);
+  assert.equal(balance(o).held, 50000);
+  assert.ok(o.invoice);
+  assert.equal(applyProof(s, o, v, now + 2000), false);
+  assert.equal(o.payments.length, 2);
+  assert.ok(!JSON.stringify(tracking(s, o)).includes(noticePayload.utr));
+});
+test("ambiguous creation has no retry and changed payable, host or UPI are quarantined", async () => {
+  const { g } = automatic();
+  let calls = 0;
+  const unknown = await openSession(
+    g,
+    mockConfig,
+    async () => {
+      calls++;
+      throw Error("timeout");
+    },
+    () => now,
+  );
+  assert.equal(calls, 1);
+  assert.equal(unknown.state, "unknown");
+  for (const input of [
+    created("1499.01"),
+    {
+      status: "success",
+      data: { ...created().data, checkout_url: "https://example.test/" },
+    },
+    { status: "success", data: { ...created().data, upi_id: "wrong@fam" } },
+  ]) {
+    const result = await openSession(
+      g,
+      mockConfig,
+      async () => Response.json(input),
+      () => now,
+    );
+    assert.equal(result.id, providerID);
+    assert.equal(result.state, "review");
+    assert.equal(result.intent, undefined);
+  }
+});
+test("webhooks cannot substitute verification, change amounts or auto-confirm a released hold", async () => {
+  const { s, o, g } = automatic();
+  const active = await openSession(
+    g,
+    mockConfig,
+    async () => Response.json(created()),
+    () => now,
+  );
+  o.gateway = active;
+  assert.equal(
+    signed({ ...noticePayload, payable_amount: "1499.01" }).kind,
+    "invalid event",
+  );
+  assert.equal(
+    signedNotice(Buffer.from("{}"), "0".repeat(64), mockConfig.apiKey).kind,
+    "invalid signature",
+  );
+  const event = signed(noticePayload);
+  assert.ok(event.kind === "live");
+  for (const delta of [
+    { amount: 1498 },
+    { currency: "USD" },
+    { upi_id: "another@fam" },
+    { is_test: true },
+    { utr: "111111111111" },
+    { transaction_id: "TX2" },
+    { order_id: "fg_WRONGID" },
+  ])
+    assert.throws(() =>
+      proof({ ...noticePayload, ...delta }, 200, active, event),
+    );
+  assert.equal(
+    applyProof(
+      s,
+      o,
+      proof({ status: "pending", order_id: providerID }, 200, active),
+      now,
+    ),
+    false,
+  );
+  assert.equal(
+    applyProof(
+      s,
+      o,
+      proof({ status: "expired", order_id: providerID }, 200, active),
+      now + 600001,
+    ),
+    true,
+  );
+  assert.equal(o.status, "Expired");
+  createOrder(s, { ...request, expected: 149900 }, now + 610000, true);
+  assert.ok(
+    applyProof(s, o, proof(noticePayload, 200, active, event), now + 620000),
+  );
+  assert.equal(o.gateway.state, "review");
+  assert.equal(o.payments.length, 0);
+  assert.equal(o.status, "Expired");
+  assert.equal(s.orders[0].status, "Pending Approval");
 });
