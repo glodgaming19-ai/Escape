@@ -9,6 +9,7 @@ export default function sitemap() {
     "offers",
     "guide",
     "contact",
+    "feedback",
     "policies",
     ...policyPaths,
   ].map((p) => ({

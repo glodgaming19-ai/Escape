@@ -527,3 +527,35 @@ test("pending refunds reserve funds and verified settlements target the right re
   assert.throws(() => record("Refund", 1, "again", "request2"));
   assert.ok(!JSON.stringify(tracking(s, order)).includes("request2"));
 });
+
+test("private feedback validates scores and cannot change equipment or finances", () => {
+  const s = setup(),
+    input = {
+      topic: "Feedback",
+      name: "Visitor",
+      email: "visitor@example.test",
+      rating: 4,
+      area: "Website",
+      details: "More pictures please",
+    };
+  for (const rating of [0, 6, 2.5, undefined])
+    assert.throws(() => enquiry(s, { ...input, rating }, now));
+  assert.throws(() => enquiry(s, { ...input, area: "unknown" }, now));
+  assert.throws(() => enquiry(s, { ...input, topic: "Cancellation" }, now));
+  const { id } = enquiry(s, input, now);
+  assert.equal(s.requests[0].rating, 4);
+  assert.ok(!JSON.stringify(shop(s.config, now)).includes(input.details));
+  const reply = {
+    status: "Completed",
+    amount: 0,
+    response: "Thanks",
+    kind: "",
+  };
+  const update = (value: unknown) =>
+    adminChange(s, { op: "request", value, id }, now);
+  assert.throws(() => update({ ...reply, amount: 100 }));
+  assert.throws(() => update({ ...reply, status: "Scheduled" }));
+  update(reply);
+  assert.equal(s.requests[0].response, "Thanks");
+  assert.equal(s.orders.length, 0);
+});

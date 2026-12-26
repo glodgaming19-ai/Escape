@@ -32,6 +32,7 @@ const pages = [
   "Waitlist",
   "Custom Enquiries",
   "Support Requests",
+  "Feedback",
   "Notifications",
   "Website Management",
   "Service Areas",
@@ -1134,16 +1135,25 @@ export function Centre({
                 }))}
               />
             )}
-            {["Waitlist", "Custom Enquiries", "Support Requests"].includes(
-              page,
-            ) &&
+            {[
+              "Waitlist",
+              "Custom Enquiries",
+              "Support Requests",
+              "Feedback",
+            ].includes(page) &&
               (() => {
                 const selected = s.requests.filter((r) =>
-                  page === "Waitlist"
-                    ? r.topic === "Waitlist"
-                    : page === "Custom Enquiries"
-                      ? r.topic === "Game or accessory"
-                      : !["Waitlist", "Game or accessory"].includes(r.topic),
+                  page === "Feedback"
+                    ? r.topic === "Feedback"
+                    : page === "Waitlist"
+                      ? r.topic === "Waitlist"
+                      : page === "Custom Enquiries"
+                        ? r.topic === "Game or accessory"
+                        : ![
+                            "Waitlist",
+                            "Game or accessory",
+                            "Feedback",
+                          ].includes(r.topic),
                 );
                 return selected.length ? (
                   selected.map((r) => (

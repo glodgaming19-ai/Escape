@@ -19,6 +19,8 @@ import {
   money,
   dateKey,
   supportTopics,
+  feedbackAreas,
+  publicTopics,
   stages,
   ended,
 } from "./catalog";
@@ -57,7 +59,9 @@ function PrivateLink({ access }: { access: Access }) {
           <Copy size={16} />
           {copied ? "Copied" : "Copy link"}
         </button>
-        <a href={link(access)}>Track Order ↗</a>
+        <a href={link(access)}>
+          {access.id.startsWith("ESC-ASK-") ? "Track reply ↗" : "Track Order ↗"}
+        </a>
       </div>
     </article>
   );
@@ -65,12 +69,14 @@ function PrivateLink({ access }: { access: Access }) {
 export function Support({
   access,
   waiting,
+  feedbackOnly = false,
 }: {
+  feedbackOnly?: boolean;
   access?: Access;
   waiting?: { product: string; days: number; dates: string[] };
 }) {
   const [topic, set] = useState(
-      waiting ? "Waitlist" : access ? "Support" : supportTopics[0],
+      feedbackOnly ? "Feedback" : waiting ? "Waitlist" : "Support",
     ),
     [msg, show] = useState(""),
     [result, save] = useState<Access>(),
@@ -78,14 +84,16 @@ export function Support({
   useEffect(() => {
     const t = new URLSearchParams(location.search).get("topic");
     if (
+      !feedbackOnly &&
       !waiting &&
       !access &&
       t &&
       t !== "Waitlist" &&
-      supportTopics.slice(0, 4).includes(t)
+      publicTopics.includes(t)
     )
       set(t);
   }, [access]);
+  const feedback = topic === "Feedback";
   async function send(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     wait(true);
@@ -95,16 +103,19 @@ export function Support({
       const r = await api("ask", {
         ...Object.fromEntries(form),
         ...access,
+        ...(feedback ? { rating: Number(form.get("rating")) } : {}),
         topic,
         days: waiting?.days || Number(form.get("days") || 1),
         product: waiting?.product,
       });
       save(r);
       show(
-        "Request sent. " +
-          (topic === "Extension"
-            ? "Additional charge on approval • " + money(r.amount)
-            : "Check your private link for updates."),
+        feedback
+          ? "Thanks for your feedback. Save the link below to see our reply."
+          : "Request sent. " +
+              (topic === "Extension"
+                ? "Additional charge on approval • " + money(r.amount)
+                : "Check your private link for updates."),
       );
     } catch (e) {
       show((e as Error).message);
@@ -119,7 +130,7 @@ export function Support({
     </>
   ) : (
     <form method="post" className="panel stack" onSubmit={send}>
-      {waiting ? (
+      {feedbackOnly ? null : waiting ? (
         <label>
           Request availability • {waiting.days} days
           <select name="desired" required>
@@ -136,14 +147,44 @@ export function Support({
         <label>
           What do you need?
           <select value={topic} onChange={(e) => set(e.target.value)}>
-            {supportTopics
-              .slice(0, access ? undefined : 4)
+            {(access ? supportTopics : publicTopics)
               .filter((v) => v !== "Waitlist")
               .map((v) => (
                 <option key={v}>{v}</option>
               ))}
           </select>
         </label>
+      )}
+      {feedback && (
+        <>
+          <fieldset className="score">
+            <legend>How was your experience?</legend>
+            <div>
+              {["Poor", "Fair", "Okay", "Good", "Excellent"].map((label, i) => (
+                <label key={label}>
+                  <input type="radio" required name="rating" value={i + 1} />
+                  <span>{i + 1}</span>
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label>
+            What’s this about?
+            <select name="area" required defaultValue="">
+              <option disabled value="">
+                Choose a topic
+              </option>
+              {feedbackAreas.map((a) => (
+                <option key={a}>{a}</option>
+              ))}
+            </select>
+          </label>
+          <small>
+            Only you and authorised staff can read this through Escape. Keep
+            your tracking link private.
+          </small>
+        </>
       )}
       {!access && (
         <div className="two">
@@ -164,7 +205,9 @@ export function Support({
         </label>
       )}
       <label>
-        Request details and preferred dates
+        {feedback
+          ? "What worked well or could be better?"
+          : "Request details and preferred dates"}
         <textarea
           name="details"
           required
@@ -174,7 +217,7 @@ export function Support({
         />
       </label>
       <button className="btn" disabled={busy}>
-        Send enquiry <ArrowRight size={16} />
+        {feedback ? "Send feedback" : "Send enquiry"} <ArrowRight size={16} />
       </button>
       <span role="alert">{msg}</span>
     </form>
@@ -1163,7 +1206,10 @@ export function Track({ initial }: { initial?: Access }) {
         <p>
           {o.id} · {o.status}
         </p>
-        <p>{o.response}</p>
+        <p>
+          {o.response ||
+            "Your message is with our team. Check this link for a reply."}
+        </p>
         {!!o.amount && <p>{money(o.amount)}</p>}
       </div>
     );

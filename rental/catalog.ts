@@ -235,11 +235,23 @@ export const stages = [
   "Completed",
 ];
 export const ended = ["Expired", "Rejected", "Cancelled", "Completed"];
-export const supportTopics = [
+export const feedbackAreas = [
+  "Website",
+  "Booking",
+  "Delivery",
+  "Equipment",
+  "Customer support",
+  "Other",
+];
+export const publicTopics = [
   "Game or accessory",
   "Delivery area",
   "Waitlist",
   "Support",
+  "Feedback",
+];
+export const supportTopics = [
+  ...publicTopics,
   "Extension",
   "Reschedule",
   "Cancellation",

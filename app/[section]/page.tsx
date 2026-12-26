@@ -10,6 +10,7 @@ const titles: Record<string, string> = {
   addons: "Add-ons",
   guide: "How It Works",
   track: "Track Order",
+  feedback: "Share feedback",
   contact: "Contact",
   policies: "Rental policies",
   rent: "Rent a console",

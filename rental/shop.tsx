@@ -443,7 +443,9 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
       <Header page={page} />
       {w.announcement && <div className="notice">{w.announcement}</div>}
       {d.settings.maintenance &&
-      !["track", "contact", "policies", ...policyPaths].includes(page) ? (
+      !["track", "contact", "feedback", "policies", ...policyPaths].includes(
+        page,
+      ) ? (
         <main className="shell">
           <h1>Rentals are paused</h1>
           <a href="/track">Track an existing order</a>
@@ -605,10 +607,36 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
               </>
             )}
             {page === "track" && <Track />}
+            {page === "feedback" && (
+              <section className="feedbackPage">
+                <div className="stack">
+                  <div className="kicker">Escape • Player feedback</div>
+                  <h1>How did we do?</h1>
+                  <p>
+                    Tell us about your rental or a part of the website you’d
+                    like us to improve. Your comments stay private.
+                  </p>
+                  <a href="/track">
+                    Track an order or share rental feedback{" "}
+                    <ArrowUpRight size={16} />
+                  </a>
+                  <a href="/contact">
+                    Contact support <ArrowUpRight size={16} />
+                  </a>
+                </div>
+                <Support feedbackOnly />
+              </section>
+            )}
             {page === "contact" && (
               <Section label="Pune, Maharashtra" title="Talk to Escape">
                 <p>
                   {w.contact} <a href={ig}>@{w.instagram}</a>
+                </p>
+                <p>
+                  Have a suggestion?{" "}
+                  <a href="/feedback">
+                    Share feedback <ArrowUpRight size={16} />
+                  </a>
                 </p>
                 <Support />
               </Section>
@@ -616,7 +644,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             {["policies", ...policyPaths].includes(page) && (
               <Policies d={d} index={policyPaths.indexOf(page)} />
             )}
-            {!["track", "contact", "rent"].includes(page) && (
+            {!["track", "contact", "feedback", "rent"].includes(page) && (
               <div className="end panel">
                 <h2>Ready to play?</h2>
                 <a className="btn" href="/rent">
@@ -633,6 +661,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
           <p>Escape Gaming Arena · Pune, Maharashtra</p>
           <a href="/policies">Rental policies</a>
           <a href="/contact">Support</a>
+          <a href="/feedback">Feedback</a>
           <a href={ig}>
             <Instagram size={16} /> @{w.instagram}
           </a>
@@ -640,7 +669,9 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
       </footer>
       {sticky &&
         !d.settings.maintenance &&
-        !["track", "contact", "rent", "plans", "rentals"].includes(page) && (
+        !["track", "contact", "feedback", "rent", "plans", "rentals"].includes(
+          page,
+        ) && (
           <a className="btn sticky" href="/rent">
             Rent Now <ArrowRight />
           </a>

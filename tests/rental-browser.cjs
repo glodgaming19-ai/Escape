@@ -241,6 +241,30 @@ async function ready() {
     console.log(
       "Full rental, two linked enquiries, 3 day controller, manual review, tracking passed",
     );
+    await page.goto(base + "/feedback", { waitUntil: "networkidle" });
+    await page.locator('input[name="rating"][value="4"]').check();
+    await page.locator('select[name="area"]').selectOption("Website");
+    await page.screenshot({ path: folder + "/feedback.png", fullPage: true });
+    await page.getByLabel("Name", { exact: true }).fill("Test Visitor");
+    await page
+      .getByLabel("Email", { exact: true })
+      .fill("visitor@example.test");
+    await page
+      .locator('textarea[name="details"]')
+      .fill("Please show more equipment photos");
+    await page.getByRole("button", { name: "Send feedback" }).click();
+    const link = await page.getByLabel("Private link").inputValue();
+    await page.goto(base + "/admin#Feedback");
+    await page.getByText("Feedback · Test Visitor · New").click();
+    await page.getByText(/4\/5 · Website/).waitFor();
+    await page
+      .getByLabel("Reply on private tracking page")
+      .fill("Thanks for the suggestion");
+    await page.getByRole("button", { name: "Update request" }).click();
+    await page.getByText("Feedback · Test Visitor · Reviewing").waitFor();
+    await page.goto(link);
+    await page.getByText("Thanks for the suggestion").waitFor();
+    console.log("Visitor feedback, staff queue and private reply passed");
     for (const width of [320, 390, 768, 1366]) {
       await page.setViewportSize({ width, height: 850 });
       for (const path of [
@@ -250,6 +274,7 @@ async function ready() {
         "/guide",
         "/track",
         "/contact",
+        "/feedback",
         "/rent",
         "/admin",
       ]) {
@@ -260,6 +285,11 @@ async function ready() {
           () => document.documentElement.scrollWidth - innerWidth,
         );
         assert.equal(overflow, 0, path + " at " + width);
+        if (width === 390 && path === "/feedback")
+          await page.screenshot({
+            path: folder + "/feedback-mobile.png",
+            fullPage: true,
+          });
         if (width === 390 && path === "/rent") {
           await page
             .getByText("Slots available for 3 days", { exact: true })

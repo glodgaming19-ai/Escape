@@ -3,6 +3,8 @@ import { z } from "zod";
 import { Config, check, configSchema, validate, shop } from "./config";
 import {
   supportTopics,
+  publicTopics,
+  feedbackAreas,
   stages,
   ended,
   split,
@@ -98,6 +100,8 @@ export type Ticket = {
   name: string;
   email: string;
   topic: string;
+  rating?: number;
+  area?: string;
   details: string;
   status: string;
   days: number;
@@ -617,6 +621,15 @@ export function enquiry(s: State, data: unknown, now: number) {
       days: z.number().int().min(1).max(7).optional(),
     })
     .parse(data);
+  const feedback =
+    q.topic === "Feedback"
+      ? z
+          .object({
+            rating: z.number().int().min(1).max(5),
+            area: z.enum(feedbackAreas as [string, ...string[]]),
+          })
+          .parse(data)
+      : {};
   if (q.topic === "Waitlist") {
     const w = z
       .object({
@@ -643,7 +656,7 @@ export function enquiry(s: State, data: unknown, now: number) {
   }
   const o = q.id ? privateOrder(s, q) : null;
   check(
-    o || (q.name && q.email && supportTopics.indexOf(q.topic) < 4),
+    o || (q.name && q.email && publicTopics.includes(q.topic)),
     "Use your private tracking link for this request.",
   );
   const amount =
@@ -655,6 +668,7 @@ export function enquiry(s: State, data: unknown, now: number) {
     order: o?.id || "",
     created: now,
     topic: q.topic,
+    ...feedback,
     name: o?.customer.name || q.name!,
     email: o?.customer.email || q.email!,
     details: q.details,
@@ -857,6 +871,13 @@ export function adminChange(s: State, body: unknown, now: number) {
         kind: z.string().max(50),
       })
       .parse(value);
+    if (r.topic === "Feedback")
+      check(
+        ["Reviewing", "Completed", "Rejected"].includes(v.status) &&
+          !v.amount &&
+          !v.kind,
+        "Feedback cannot be quoted or scheduled.",
+      );
     const o = s.orders.find((x) => x.id === r.order);
     check(
       !["Scheduled", "Completed", "Rejected"].includes(r.status) ||

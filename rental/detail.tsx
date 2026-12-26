@@ -15,6 +15,11 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
         {r.topic} · {r.name} · {r.status}
       </summary>
       <p>
+        {r.rating && (
+          <strong>
+            {r.rating}/5 · {r.area} ·{" "}
+          </strong>
+        )}
         {r.id} · {stamp(r.created)} · {r.email} · {r.order}
       </p>
       {!r.order && ["Game or accessory", "Waitlist"].includes(r.topic) && (
@@ -66,45 +71,59 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
           <textarea name="response" defaultValue={r.response} />
         </label>
         <div className="two">
-          <label>
-            Quote (₹)
-            <input
-              name="amount"
-              type="number"
-              min="0"
-              step=".01"
-              defaultValue={r.amount / 100}
-              required
-            />
-          </label>
-          <label>
-            Approved inventory kind
-            <input name="kind" defaultValue={r.kind} />
-          </label>
+          {r.topic === "Feedback" ? (
+            <>
+              <input type="hidden" name="amount" value="0" />
+              <input type="hidden" name="kind" value="" />
+            </>
+          ) : (
+            <>
+              <label>
+                Quote (₹)
+                <input
+                  name="amount"
+                  type="number"
+                  min="0"
+                  step=".01"
+                  defaultValue={r.amount / 100}
+                  required
+                />
+              </label>
+              <label>
+                Approved inventory kind
+                <input name="kind" defaultValue={r.kind} />
+              </label>
+            </>
+          )}
           <label>
             Request status
             <select
               name="status"
               defaultValue={r.status === "New" ? "Reviewing" : r.status}
             >
-              {[
-                "Reviewing",
-                "Quoted",
-                "Accepted",
-                "Scheduled",
-                "Completed",
-                "Rejected",
-              ].map((v) => (
+              {(r.topic === "Feedback"
+                ? ["Reviewing", "Completed", "Rejected"]
+                : [
+                    "Reviewing",
+                    "Quoted",
+                    "Accepted",
+                    "Scheduled",
+                    "Completed",
+                    "Rejected",
+                  ]
+              ).map((v) => (
                 <option key={v}>{v}</option>
               ))}
             </select>
           </label>
         </div>
-        <small>
-          For linked extensions and accepted equipment quotes, Scheduled updates
-          the order and reserves inventory. Process other changes on the order
-          itself.
-        </small>
+        {r.topic !== "Feedback" && (
+          <small>
+            For linked extensions and accepted equipment quotes, Scheduled
+            updates the order and reserves inventory. Process other changes on
+            the order itself.
+          </small>
+        )}
         <button className="btn">Update request</button>
       </form>
     </details>
