@@ -1,3 +1,4 @@
+import { currentInstagram } from "../lib/site";
 import { z } from "zod";
 import {
   ps5,
@@ -255,7 +256,7 @@ export function shop(c: Config, now: number): Shop {
   return {
     settings,
     version: c.version,
-    website: c.website,
+    website: { ...c.website, instagram: currentInstagram(c.website.instagram) },
     policies: c.policies,
     products: c.products.filter((p) => p.approved),
     online: true,

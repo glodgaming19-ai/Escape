@@ -1,3 +1,4 @@
+import { siteOrigin } from "../lib/site";
 import type { Order } from "./engine";
 import { stamp } from "./catalog";
 export async function deliver(o: Order, body?: Buffer) {
@@ -35,7 +36,7 @@ export async function deliver(o: Order, body?: Buffer) {
         o.history.at(-1)?.event,
         "Delivery • " + stamp(o.start) + " IST",
         "Collection • " + stamp(o.end) + " IST",
-        "Use your private order link for details or contact Escape through www.glodcore.in/contact.",
+        `Use your private order link for details or contact Escape through ${siteOrigin()}/contact.`,
       ].join("\n"),
       attachments: body
         ? [{ filename: o.invoice + ".pdf", content: body.toString("base64") }]

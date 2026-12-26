@@ -1,10 +1,11 @@
+import { siteOrigin } from "../lib/site";
 import type { Metadata } from "next";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/space-grotesk/wght.css";
 import "@fontsource/barlow-condensed/latin-800-italic.css";
 import "./rental.css";
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.SITE_URL || "https://www.glodcore.in"),
+  metadataBase: new URL(siteOrigin()),
   title: {
     default: "Escape Gaming Arena — PS5 Rentals in Pune",
     template: "%s | Escape Gaming Arena",

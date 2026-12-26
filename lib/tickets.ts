@@ -147,7 +147,7 @@ function siteAddress() {
     const url = new URL(process.env.SITE_URL ?? "");
     if (url.protocol === "https:") return url.hostname;
   } catch {}
-  return "escape.glodcore.in";
+  return "escapearena.in";
 }
 
 export const ticketQR = (code: string) =>

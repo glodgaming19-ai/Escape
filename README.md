@@ -1,4 +1,6 @@
-# Escape Gaming Arena V2
+# Escape Gaming Arena V2.1
+
+[Domain cutover and Supabase checks](docs/domain-rollout.md)
 
 Doorstep console rentals in Pune on Next.js, Supabase and Vercel. Prices and financial records use integer paise. All rental dates use Asia/Kolkata. Live payment processing is disabled. No gateway keys are needed.
 

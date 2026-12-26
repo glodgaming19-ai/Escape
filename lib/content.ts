@@ -1,3 +1,4 @@
+import { instagramHandle } from "./site";
 export type Plan = {
   id: string;
   platform: string;
@@ -136,7 +137,7 @@ export const settings = {
   ps5: true,
   buffer: 0,
   closed: [] as string[],
-  instagram: "https://www.instagram.com/itz._gg_/",
+  instagram: `https://www.instagram.com/${instagramHandle}/`,
   location: "Pune, Maharashtra",
   headline: "THE NEXT LEVEL OF GAMING STARTS HERE.",
   announcement: "Christmas Gaming Festival · 21–27 December 2026",

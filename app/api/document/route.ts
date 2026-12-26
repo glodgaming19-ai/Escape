@@ -1,3 +1,4 @@
+import { productionSite } from "../../../lib/site";
 import { traced } from "../../../rental/monitor";
 import { deliver } from "../../../rental/mail";
 import { NextRequest } from "next/server";
@@ -146,7 +147,7 @@ async function handle(req: NextRequest) {
           "  /  ",
         ),
       );
-  line("www.glodcore.in   •   Pune, Maharashtra");
+  line(new URL(productionSite).host + "   •   Pune, Maharashtra");
   const bytes = Buffer.from(await pdf.save());
   if (body.send && staff) {
     await logAction(staff.id, "Invoice email requested", o.id);

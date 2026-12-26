@@ -1,3 +1,4 @@
+import { instagramHandle } from "../lib/site";
 export const day = 86400000;
 export const dateKey = (t: number) =>
   new Date(t + 19800000).toISOString().slice(0, 10);
@@ -122,7 +123,7 @@ export const website = {
     "Free delivery and collection in eligible Pune areas. Each rental day gives you a full 24 hours.",
   hero: "/rentals.webp",
   mobileHero: "/rentals-sm.webp",
-  instagram: "itz._gg_",
+  instagram: instagramHandle,
   contact: "For rental help, send an enquiry or message us on Instagram.",
   announcement: "",
   campaign: "New Year Gaming Special",

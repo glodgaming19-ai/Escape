@@ -1,3 +1,4 @@
+import { siteOrigin } from "../lib/site";
 import { storefront } from "../rental/store";
 import { Store } from "../rental/shop";
 import { money } from "../rental/catalog";
@@ -8,6 +9,7 @@ export async function generateMetadata() {
   const data = await getShop(),
     p = data.products[0];
   return {
+    alternates: { canonical: siteOrigin() },
     title: {
       absolute:
         "Escape Gaming Arena — " +
@@ -32,15 +34,15 @@ export default async function Home() {
               "@type": "Product",
               name: p.name,
               description: p.description,
-              image: "https://www.glodcore.in" + p.images.split(",")[0],
+              image: new URL(p.images.split(",")[0], siteOrigin()).href,
               offers: p.plans.map((plan, i) => ({
                 "@type": "Offer",
                 name: plan.name,
                 price: plan.price / 100,
                 priceCurrency: "INR",
                 url:
-                  "https://www.glodcore.in/rent?product=" +
-                  p.id +
+                  siteOrigin() + "/rent?product=" +
+                  encodeURIComponent(p.id) +
                   "&days=" +
                   (i + 1),
                 businessFunction: "http://purl.org/goodrelations/v1#LeaseOut",

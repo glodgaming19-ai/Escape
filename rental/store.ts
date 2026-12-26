@@ -1,3 +1,4 @@
+import { currentInstagram } from "../lib/site";
 import { measure } from "./monitor";
 import { db } from "../lib/db";
 import { defaults, check, shop } from "./config";
@@ -41,6 +42,8 @@ export async function readState(mode = "full", ref = ""): Promise<State> {
   }
   const state = data as State;
   state.config ??= structuredClone(defaults);
+  const website = state.config.website;
+  website.instagram = currentInstagram(website.instagram);
   if (!state.revision && mode === "full") {
     const stored = new Set(state.requests.map((t) => t.id));
     state.requests.push(...(await inbox()).filter((t) => !stored.has(t.id)));

@@ -8,7 +8,7 @@ The document-only design can be inspected in the authenticated preview.
 The booking, ticket, and receipt buttons open actions on the existing private
 tracking page. The verification email links to the public tracking form.
 
-## Gmail sender logo for tickets.glodcore.in
+## Gmail sender logo for tickets.escapearena.in
 
 The original Escape logo inside the message is live when an email client loads
 images from the website. A logo next to the sender is controlled by the
@@ -37,7 +37,7 @@ not turn it on.
 4. After the DMARC impact has been reviewed, host the validated logo and
    certificate chain over HTTPS. The default selector TXT record for messages
    whose From address uses this subdomain is
-   `default._bimi.tickets.glodcore.in`. A typical value is
+   `default._bimi.tickets.escapearena.in`. A typical value is
    `v=BIMI1; l=https://<approved-host>/escape-bimi.svg; a=https://<approved-host>/escape-mark.pem`.
    Use the issuer’s actual public chain. Send an authorized test and check
    authentication results and the sender image in the receiving Gmail mailbox.
