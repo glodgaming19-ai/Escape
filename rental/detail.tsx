@@ -192,6 +192,46 @@ export function Detail({
         <b>{o.id}</b>
         <strong>{o.status}</strong>
       </div>
+      {o.gateway && (
+        <article className="panel stack">
+          <b>
+            FamGateway · {o.gateway.state} · {money(o.gateway.amount)}
+          </b>
+          <span>
+            Order {o.gateway.id || "unconfirmed"} · {stamp(o.gateway.started)}
+          </span>
+          {o.gateway.reason && (
+            <strong>
+              {o.gateway.reason} · Check merchant transactions before taking
+              further payment.
+            </strong>
+          )}
+          {o.gateway.utr && (
+            <span>
+              UTR {o.gateway.utr} · {o.gateway.transaction}
+            </span>
+          )}
+          {o.gateway.id && !o.gateway.utr && (
+            <button
+              className="icon"
+              disabled={busy}
+              onClick={async () => {
+                wait(true);
+                try {
+                  await api("reconcile", { id: o.id });
+                  location.reload();
+                } catch (e) {
+                  alert((e as Error).message);
+                } finally {
+                  wait(false);
+                }
+              }}
+            >
+              Verify with FamGateway
+            </button>
+          )}
+        </article>
+      )}
       <div className="two">
         <article className="panel stack">
           <h3>{c.name}</h3>

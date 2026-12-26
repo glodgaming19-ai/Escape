@@ -803,6 +803,43 @@ export function Centre({
                 applied.
               </div>
             )}
+            {["Owner", "Settings", "Payments"].includes(page) &&
+              s.gatewayStatus && (
+                <article className="panel stack">
+                  <h3>
+                    FamGateway ·{" "}
+                    {s.gatewayStatus.enabled
+                      ? "Online checkout enabled"
+                      : "Online checkout disabled"}
+                  </h3>
+                  <p>
+                    {s.gatewayStatus.configured
+                      ? "Server credentials and site configured"
+                      : "Gateway configuration incomplete"}{" "}
+                    · Manual fallback{" "}
+                    {c.settings.manualFallback ? "enabled" : "off"}
+                  </p>
+                  <small>
+                    Configuration does not verify merchant eligibility or
+                    connectivity. Open a rental to reconcile its payment.
+                  </small>
+                  {s.orders
+                    .filter((o) =>
+                      ["unknown", "review", "creating"].includes(
+                        o.gateway?.state || "",
+                      ),
+                    )
+                    .map((o) => (
+                      <button
+                        key={o.id}
+                        className="icon"
+                        onClick={() => go(o.id)}
+                      >
+                        {o.id} · {o.gateway?.state}
+                      </button>
+                    ))}
+                </article>
+              )}
             {owner && page === "Owner" && (
               <section className="stack">
                 {!c.settings.paused && (

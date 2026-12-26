@@ -61,6 +61,7 @@ const booking = selection.extend({
   expected: paise,
 });
 export type Order = Price & {
+  gateway?: import("./gateway").Attempt;
   requestHash?: string;
   fingerprint?: string;
   id: string;
@@ -120,6 +121,7 @@ export type Ticket = {
   kind: string;
 };
 export type State = {
+  gatewayStatus?: { configured: boolean; enabled: boolean };
   revision: number;
   config: Config;
   orders: Order[];
@@ -161,8 +163,13 @@ export function expire(s: Pick<State, "orders">, now: number) {
       o.expires <= now &&
       stages.indexOf(o.status) >= 0 &&
       stages.indexOf(o.status) < 2
-    )
+    ) {
+      if (o.gateway?.state === "pending") {
+        o.gateway.state = "expired";
+        delete o.gateway.intent;
+      } else if (o.gateway?.state === "creating") o.gateway.state = "unknown";
       move(o, "Expired", now);
+    }
 }
 export function area(c: Config, q: string, pin?: string) {
   const v = q.trim().toLowerCase(),
@@ -179,11 +186,11 @@ export function area(c: Config, q: string, pin?: string) {
     )
   );
 }
-export function reservationStatus(c: Config, now: number) {
+export function reservationStatus(c: Config, now: number, automatic = false) {
   const s = c.settings;
   if (s.maintenance || s.paused || !s.deliveryEnabled || !s.policiesApproved)
     return "Reservations are paused. Contact Escape for reopening information.";
-  if (!s.manualFallback)
+  if (!automatic && !s.manualFallback)
     return "Online checkout is unavailable. No payment has been taken. Please retry later or contact Escape.";
   if (!active(s.opens, s.closes, now))
     return now < ist(s.opens)
@@ -191,8 +198,8 @@ export function reservationStatus(c: Config, now: number) {
       : "This campaign has ended.";
   return "";
 }
-function gate(c: Config, now: number) {
-  const reason = reservationStatus(c, now);
+function gate(c: Config, now: number, automatic: boolean) {
+  const reason = reservationStatus(c, now, automatic);
   check(!reason, reason);
 }
 const occupied = (o: Order) =>
@@ -309,7 +316,12 @@ function validTime(c: Config, start: number) {
       split(c.settings.collectionTimes).includes(t),
   );
 }
-export function calendar(s: State, data: unknown, now: number) {
+export function calendar(
+  s: State,
+  data: unknown,
+  now: number,
+  automatic = false,
+) {
   const input = selection.parse(data),
     quote = price(s, input, now),
     cfg = s.config.settings;
@@ -464,7 +476,7 @@ export function calendar(s: State, data: unknown, now: number) {
           ? "The remaining complete kits are reserved for these dates."
           : "No authorised kit covers the full rental and inspection period.";
   const closed =
-    reservationStatus(s.config, now) ||
+    reservationStatus(s.config, now, automatic) ||
     (input.product === "PS5" &&
     !(
       cfg.gtaVerified &&
@@ -495,13 +507,29 @@ export function replay(s: State, data: unknown) {
   return { id: order.id, token: hash("rental:" + input.requestKey) };
 }
 
-export function createOrder(s: State, data: unknown, now: number) {
+export function createOrder(
+  s: State,
+  data: unknown,
+  now: number,
+  automatic = false,
+) {
   const input = booking.parse(data),
     { customer: c, start } = input,
     cfg = s.config.settings;
   const previous = replay(s, input);
   if (previous) return previous;
-  gate(s.config, now);
+  gate(s.config, now, automatic);
+  check(
+    !s.orders.some(
+      (o) =>
+        o.gateway &&
+        ["unknown", "creating", "review"].includes(o.gateway.state) &&
+        (o.customer.email === c.email || o.customer.phone === c.phone) &&
+        o.start < start + day * input.days &&
+        o.end > start,
+    ),
+    "An earlier payment needs review. Contact Escape before retrying.",
+  );
   check(
     input.version === s.config.version,
     "Terms have changed. Refresh and review them again.",
@@ -600,6 +628,7 @@ export function tracking(s: State, o: Order) {
     secret,
     requestHash,
     fingerprint,
+    gateway,
     customer,
     verified,
     flagged,
@@ -615,6 +644,11 @@ export function tracking(s: State, o: Order) {
   } = o;
   return {
     ...out,
+    gateway: gateway && {
+      state: gateway.state,
+      deadline: gateway.deadline,
+      amount: gateway.amount,
+    },
     payments: payments.map(
       ({ method, type, amount, at, verified, evidence, settledAmount }) => ({
         settledAmount,
@@ -1007,6 +1041,10 @@ export function adminChange(s: State, body: unknown, now: number) {
     );
     if (v.status === "Scheduled" && r.status !== "Scheduled") {
       check(
+        !o?.gateway || o.gateway.state === "paid",
+        "Wait for checkout verification.",
+      );
+      check(
         o && !ended.includes(o.status),
         "Link an active order before scheduling.",
       );
@@ -1065,6 +1103,12 @@ export function adminChange(s: State, body: unknown, now: number) {
   }
   const o = s.orders.find((x) => x.id === id);
   check(o, "Unknown order.");
+  check(
+    !o.gateway ||
+      o.gateway.state === "paid" ||
+      ["verify", "details"].includes(op),
+    "Reconcile this gateway attempt before changing the rental.",
+  );
   const index = stages.indexOf(o.status),
     b = balance(o);
   if (op === "verify") {

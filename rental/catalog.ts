@@ -203,6 +203,7 @@ export type Area = {
   enabled: boolean;
 };
 export type Shop = {
+  automatic?: boolean;
   products: Product[];
   website: typeof website;
   slides: typeof launchSlides;

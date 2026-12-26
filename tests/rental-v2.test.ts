@@ -431,7 +431,43 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
       const result = await db.query("select rental_view($1)", [mode]);
       assert.ok(!JSON.stringify(result.rows).includes(request.customer.email));
     }
+    await db.exec(
+      await readFile(
+        "supabase/migrations/20261227000000_rental_gateway.sql",
+        "utf8",
+      ),
+    );
+    const result = await db.query<Record<string, boolean>>(
+      await readFile("docs/verify-rental-gateway.sql", "utf8"),
+    );
+    assert.ok(Object.values(result.rows[0]).every(Boolean));
+    await db.exec("set role service_role");
+    assert.equal(
+      (
+        await db.query<{ ready: boolean }>(
+          "select rental_gateway_ready() ready",
+        )
+      ).rows[0].ready,
+      true,
+    );
+    await db.exec("reset role");
+    const attempt = {
+      id: "fg_PQRS0123",
+      transaction: "TXN100",
+      utr: "123456789012",
+    };
+    const insert = (key: string, g: object) =>
+      db.query("insert into rental_records values('orders',$1,$2)", [
+        key,
+        JSON.stringify({ gateway: g, payments: [] }),
+      ]);
+    await insert("gateway-test", attempt);
+    for (const [key, value] of Object.entries(attempt))
+      await assert.rejects(insert("duplicate-" + key, { [key]: value }), {
+        code: "23505",
+      });
     await db.exec("set role anon");
+    await assert.rejects(db.query("select rental_gateway_ready()"));
     await assert.rejects(db.query("select rental_view('overview')"));
     await assert.rejects(db.query("select * from rental_staff"));
     await assert.rejects(db.query("select rental_read()"));
@@ -730,4 +766,223 @@ test("private feedback threads require matching credentials and cannot book or c
   reply("Completed");
   assert.throws(() => followUp(s, { ...data, message: "another" }, now + 3));
   assert.equal(s.orders.length, 0);
+});
+
+import {
+  applyProof,
+  reserve,
+  openSession,
+  verify,
+  proof,
+  signedNotice,
+  enabled,
+} from "../rental/gateway";
+import { famGatewayConfig } from "../lib/famgateway-config";
+import { createHmac, randomUUID } from "node:crypto";
+const mockConfig = famGatewayConfig({
+  NODE_ENV: "test",
+  FAMGATEWAY_API_KEY: randomUUID(),
+  ESCAPE_UPI_ID: "merchant@fam",
+  SITE_URL: "https://example.test",
+});
+const providerID = "fg_DYCBZH5D";
+function automatic() {
+  const s = setup();
+  s.config.settings.manualFallback = false;
+  s.config.products[0].deposit = 50000;
+  createOrder(
+    s,
+    { ...request, requestKey: randomUUID(), expected: 149900 },
+    now,
+    true,
+  );
+  const o = s.orders[0];
+  reserve(o, now);
+  return { s, o, g: o.gateway! };
+}
+function created(payable = "1499.00") {
+  return {
+    status: "success",
+    data: {
+      order_id: providerID,
+      upi_id: "merchant@fam",
+      amount: "1499",
+      payable_amount: payable,
+      checkout_url: "https://famgateway.in/pay.php?order_id=" + providerID,
+      qr_url: "https://famgateway.in/api/qr-image.php?order_id=" + providerID,
+      upi_intent:
+        "upi://pay?pa=merchant@fam&pn=FamPay&tr=" +
+        providerID +
+        "&tn=" +
+        providerID +
+        "&am=" +
+        payable +
+        "&cu=INR",
+      created_at_ist: "28-12-2026 08:00:00",
+      expires_at_ist: "28-12-2026 08:10:00",
+    },
+  };
+}
+const noticePayload = {
+  event: "payment.success",
+  order_id: providerID,
+  amount: "1499.00",
+  payable_amount: "1499.00",
+  status: "success",
+  transaction_id: "TXN_1234567890",
+  utr: "428712345678",
+};
+function signed(data: object) {
+  const raw = Buffer.from(JSON.stringify(data));
+  return signedNotice(
+    raw,
+    createHmac("sha256", mockConfig.apiKey).update(raw).digest("hex"),
+    mockConfig.apiKey,
+  );
+}
+test("automatic UPI checkout binds amount, hold, confirmation, deposit, invoice and webhook replay", async () => {
+  const { s, o, g } = automatic();
+  assert.equal(enabled({ NODE_ENV: "test" }), false);
+  assert.throws(() =>
+    adminChange(
+      s,
+      { id: o.id, op: "transition", value: { status: "Approved" } },
+      now,
+    ),
+  );
+  let sent: any;
+  const attempt = await openSession(
+    g,
+    mockConfig,
+    async (url, options) => {
+      sent = { url: String(url), body: JSON.parse(String(options?.body)) };
+      return Response.json(created());
+    },
+    () => now,
+  );
+  assert.deepEqual(sent, {
+    url: "https://famgateway.in/api/create-order",
+    body: {
+      amount: 1499,
+      webhook_url: "https://example.test/api/famgateway/webhook",
+      redirect_url: "https://example.test/payment",
+    },
+  });
+  assert.equal(attempt.state, "pending");
+  assert.equal(attempt.deadline, now + 600000);
+  o.gateway = attempt;
+  const event = signed(noticePayload);
+  assert.ok(event.kind === "live");
+  let verified = false;
+  const v = await verify(attempt, mockConfig.apiKey, event, async (url) => {
+    const u = new URL(String(url));
+    verified =
+      u.hostname === "famgateway.in" &&
+      u.pathname === "/api/verify-order.php" &&
+      u.searchParams.get("api_key") === mockConfig.apiKey &&
+      u.searchParams.get("order_id") === providerID;
+    return Response.json(noticePayload);
+  });
+  assert.ok(verified);
+  assert.ok(applyProof(s, o, v, now + 1000));
+  assert.equal(o.status, "Confirmed");
+  assert.equal(o.verified, false);
+  assert.equal(balance(o).revenue, 99900);
+  assert.equal(balance(o).held, 50000);
+  assert.ok(o.invoice);
+  assert.equal(applyProof(s, o, v, now + 2000), false);
+  assert.equal(o.payments.length, 2);
+  assert.ok(!JSON.stringify(tracking(s, o)).includes(noticePayload.utr));
+});
+test("ambiguous creation has no retry and changed payable, host or UPI are quarantined", async () => {
+  const { g } = automatic();
+  let calls = 0;
+  const unknown = await openSession(
+    g,
+    mockConfig,
+    async () => {
+      calls++;
+      throw Error("timeout");
+    },
+    () => now,
+  );
+  assert.equal(calls, 1);
+  assert.equal(unknown.state, "unknown");
+  for (const input of [
+    created("1499.01"),
+    {
+      status: "success",
+      data: { ...created().data, checkout_url: "https://example.test/" },
+    },
+    { status: "success", data: { ...created().data, upi_id: "wrong@fam" } },
+  ]) {
+    const result = await openSession(
+      g,
+      mockConfig,
+      async () => Response.json(input),
+      () => now,
+    );
+    assert.equal(result.id, providerID);
+    assert.equal(result.state, "review");
+    assert.equal(result.intent, undefined);
+  }
+});
+test("webhooks cannot substitute verification, change amounts or auto-confirm a released hold", async () => {
+  const { s, o, g } = automatic();
+  const active = await openSession(
+    g,
+    mockConfig,
+    async () => Response.json(created()),
+    () => now,
+  );
+  o.gateway = active;
+  assert.equal(
+    signed({ ...noticePayload, payable_amount: "1499.01" }).kind,
+    "invalid event",
+  );
+  assert.equal(
+    signedNotice(Buffer.from("{}"), "0".repeat(64), mockConfig.apiKey).kind,
+    "invalid signature",
+  );
+  const event = signed(noticePayload);
+  assert.ok(event.kind === "live");
+  for (const delta of [
+    { amount: 1498 },
+    { currency: "USD" },
+    { upi_id: "another@fam" },
+    { is_test: true },
+    { utr: "111111111111" },
+    { transaction_id: "TX2" },
+    { order_id: "fg_WRONGID" },
+  ])
+    assert.throws(() =>
+      proof({ ...noticePayload, ...delta }, 200, active, event),
+    );
+  assert.equal(
+    applyProof(
+      s,
+      o,
+      proof({ status: "pending", order_id: providerID }, 200, active),
+      now,
+    ),
+    false,
+  );
+  assert.equal(
+    applyProof(
+      s,
+      o,
+      proof({ status: "expired", order_id: providerID }, 200, active),
+      now + 600001,
+    ),
+    true,
+  );
+  assert.equal(o.status, "Expired");
+  createOrder(s, { ...request, expected: 149900 }, now + 610000, true);
+  assert.ok(
+    applyProof(s, o, proof(noticePayload, 200, active, event), now + 620000),
+  );
+  assert.equal(o.gateway.state, "review");
+  assert.equal(o.payments.length, 0);
+  assert.equal(o.status, "Expired");
+  assert.equal(s.orders[0].status, "Pending Approval");
 });

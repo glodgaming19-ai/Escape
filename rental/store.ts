@@ -1,4 +1,5 @@
 import { currentInstagram } from "../lib/site";
+import { enabled } from "./gateway";
 import { measure } from "./monitor";
 import { db } from "../lib/db";
 import { defaults, check, shop } from "./config";
@@ -67,6 +68,8 @@ async function readCatalogue(current: number) {
     const { data, error } = await db().rpc("rental_catalog");
     if (!error) {
       const catalogue = shop(data || defaults, Date.now());
+      catalogue.automatic =
+        enabled() && (await db().rpc("rental_gateway_ready")).data === true;
       if (current === version)
         cached = { until: Date.now() + 15000, catalogue };
       measure("catalog.miss", performance.now() - started);

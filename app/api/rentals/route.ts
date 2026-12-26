@@ -1,3 +1,11 @@
+import { famGatewayConfig } from "../../../lib/famgateway-config";
+import { reserve } from "../../../rental/gateway";
+import {
+  checkoutView,
+  gatewayReady,
+  initialize,
+  reconcile,
+} from "../../../rental/gateway-service";
 import { traced } from "../../../rental/monitor";
 import { deliver } from "../../../rental/mail";
 import { after, NextRequest, NextResponse } from "next/server";
@@ -62,6 +70,7 @@ async function handle(req: NextRequest) {
       "queue",
       "health",
       "diagnose",
+      "reconcile",
       "orders",
     ].includes(action);
     const staff = restricted ? await staffMember() : null;
@@ -172,6 +181,8 @@ async function handle(req: NextRequest) {
           "track",
           "order",
           "followup",
+          "verifyPayment",
+          "resume",
           "ask",
           "vital",
         ].includes(action)
@@ -183,7 +194,11 @@ async function handle(req: NextRequest) {
         "local";
       const { data } = await db().rpc("consume_limit", {
         p_key: hash("v2:" + action + ":" + ip),
-        p_max: ["order", "followup", "ask"].includes(action) ? 12 : 250,
+        p_max: ["order", "followup", "resume", "ask"].includes(action)
+          ? 12
+          : action === "verifyPayment"
+            ? 180
+            : 250,
       });
       if (data !== true)
         return send(
@@ -224,7 +239,7 @@ async function handle(req: NextRequest) {
         ? "overview"
         : action === "calendar" || action === "diagnose"
           ? "calendar"
-          : action === "track"
+          : action === "track" || action === "verifyPayment"
             ? "track"
             : "full";
     const s = await readState(
@@ -233,8 +248,16 @@ async function handle(req: NextRequest) {
       ),
       now = Date.now();
     switch (action) {
-      case "admin":
-        return send(s);
+      case "admin": {
+        const cfg = famGatewayConfig();
+        return send({
+          ...s,
+          gatewayStatus: {
+            configured: cfg.configured,
+            enabled: await gatewayReady(),
+          },
+        });
+      }
       case "scan": {
         const o = s.orders.find(
           (x) => x.pass && x.pass === d.pass && x.status === "Out for Delivery",
@@ -303,14 +326,54 @@ async function handle(req: NextRequest) {
         }
         return send({ ok: true });
       }
+      case "resume": {
+        const key = z.string().uuid().parse(d.requestKey);
+        const order = s.orders.find(
+          (x) => x.gateway && x.requestHash === hash(key),
+        );
+        check(order, "Payment not found. Check your private link.");
+        return send({ id: order.id, token: hash("rental:" + key) });
+      }
+      case "verifyPayment":
+      case "reconcile": {
+        const o =
+          action === "reconcile"
+            ? s.orders.find((x) => x.id === d.id)
+            : privateOrder(s, d);
+        check(o?.gateway, "No payment session.");
+        let updated = o;
+        if (
+          o.gateway.id &&
+          !o.gateway.utr &&
+          (action === "reconcile" ||
+            o.gateway.state === "pending" ||
+            d.final === true)
+        ) {
+          try {
+            updated = await reconcile(o);
+          } catch {
+            return send(
+              {
+                error:
+                  "Verification delayed. Retry the status check without paying again.",
+              },
+              503,
+            );
+          }
+        }
+        return send(
+          action === "reconcile" ? { ok: true } : checkoutView(updated),
+        );
+      }
       case "diagnose":
-        return send(calendar(s, d, now));
+        return send(calendar(s, d, now, await gatewayReady()));
       case "calendar": {
         check(
           s.revision >= 0,
           "Rental scheduling is offline while the database is upgraded.",
         );
-        const { diagnostics, ...result } = calendar(s, d, now);
+        const automatic = await gatewayReady();
+        const { diagnostics, ...result } = calendar(s, d, now, automatic);
         // Staff diagnostics still show future stock while the public gate is closed.
         if (result.closed)
           return send({
@@ -319,21 +382,30 @@ async function handle(req: NextRequest) {
             extras: {},
             reason: result.closed,
           });
-        return send(result);
+        return send({ ...result, automatic });
       }
       case "order":
       case "ask": {
+        const automatic = action === "order" && d.paymentMode === "automatic";
         if (action === "order") {
           z.string().uuid().parse(d.requestKey);
           const previous = replay(s, d);
           if (previous) return send(previous);
           check(
-            d.paymentMode === "manual" && s.config.settings.manualFallback,
+            automatic
+              ? await gatewayReady()
+              : d.paymentMode === "manual" && s.config.settings.manualFallback,
             "Online checkout is unavailable. No payment was requested. Retry later or contact Escape.",
           );
         }
         const r =
-          action === "order" ? createOrder(s, d, now) : enquiry(s, d, now);
+          action === "order"
+            ? createOrder(s, d, now, automatic)
+            : enquiry(s, d, now);
+        const target = automatic
+          ? s.orders.find((o) => o.id === r.id)
+          : undefined;
+        if (target) reserve(target, now);
         try {
           await commit(s, "customer", action, r.id);
         } catch (error) {
@@ -343,6 +415,7 @@ async function handle(req: NextRequest) {
           }
           throw error;
         }
+        if (target?.gateway) await initialize(target.id, target.gateway);
         return send(r);
       }
       case "followup": {

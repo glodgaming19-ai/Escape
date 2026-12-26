@@ -123,7 +123,7 @@ function Countdown({ d }: { d: Shop }) {
       {time >= end ? (
         "Reservations closed"
       ) : d.settings.paused ||
-        !d.settings.manualFallback ||
+        (!d.settings.manualFallback && !d.automatic) ||
         !d.settings.gtaVerified ||
         !d.settings.deliveryEnabled ||
         !d.settings.policiesApproved ? (
@@ -583,7 +583,9 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                           {
                             [
                               "Select dates and add-ons. Check your area and submit a request.",
-                              "We review availability and verify contact details. Follow the payment instructions in Track Order after approval.",
+                              d.automatic
+                                ? "Pay the quoted total through UPI. Track Order shows confirmation once the payment is verified."
+                                : "We review availability and verify contact details. Follow the payment instructions in Track Order after approval.",
                               "Check the equipment with our team and show your private handover pass. We collect the kit when your rental ends.",
                             ][i]
                           }

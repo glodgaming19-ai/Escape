@@ -27,6 +27,7 @@ import {
 } from "./catalog";
 import { charge, balance, Price } from "./ledger";
 import { claimPaymentSilence } from "../components/arena-audio";
+import { Upi } from "./upi";
 import { Policies, useTime } from "./shop";
 type Access = { id: string; token: string };
 const link = (a: Access) => "/track#" + a.id + "." + a.token;
@@ -269,6 +270,12 @@ export function Rental({ d }: { d: Shop }) {
   const sending = useRef(false);
   const lastSubmission = useRef({ fingerprint: "", key: "" });
   const [reload, retry] = useState(0);
+  const [recoverable, canRecover] = useState(false);
+  useEffect(() => {
+    try {
+      canRecover(!!sessionStorage.getItem("escape-active"));
+    } catch {}
+  }, []);
   const [id, product] = useState(d.products[0]?.id),
     [days, choose] = useState(Math.min(3, d.settings.maxDays)),
     [img, setImg] = useState(0),
@@ -277,6 +284,7 @@ export function Rental({ d }: { d: Shop }) {
     [code, type] = useState(""),
     [coupon, apply] = useState(""),
     [calendar, load] = useState<{
+      automatic?: boolean;
       closed: string;
       dates: Slot[];
       quote: Price;
@@ -469,11 +477,28 @@ export function Rental({ d }: { d: Shop }) {
           }
         }
         const requestKey = lastSubmission.current.key;
+        if (calendar?.automatic)
+          try {
+            sessionStorage.setItem(
+              "escape-active",
+              JSON.stringify({ requestKey, key }),
+            );
+          } catch {}
         const r = await api("order", {
           ...body,
           requestKey,
-          paymentMode: "manual",
+          paymentMode: calendar?.automatic ? "automatic" : "manual",
         });
+        if (calendar?.automatic) {
+          try {
+            sessionStorage.setItem(
+              "escape-active",
+              JSON.stringify({ requestKey, key, id: r.id }),
+            );
+          } catch {}
+          location.replace("/payment#" + r.id + "." + r.token);
+          return;
+        }
         // The private fragment survives a refresh without entering server logs.
         window.history.replaceState(
           null,
@@ -519,6 +544,11 @@ export function Rental({ d }: { d: Shop }) {
   );
   return (
     <section id="plans" className="checkoutFlow">
+      {!step && recoverable && (
+        <a className="icon" href="/payment">
+          Resume or check previous payment ↗
+        </a>
+      )}
       <ol className="progress">
         {stages.map((name, i) => (
           <li
@@ -1007,17 +1037,31 @@ export function Rental({ d }: { d: Shop }) {
                     </>
                   ) : (
                     <>
-                      <h3>Manual payment after review</h3>
-                      <label className="check">
-                        <input required type="checkbox" />I choose manual review
-                        while online payments are offline.
-                      </label>
-                      <p>
-                        We will verify your contact details and rental charges
-                        before handover. There is no charge now. Return the full
-                        kit on time. Extensions need approval. Any damage
-                        deduction requires a documented review.
-                      </p>
+                      {calendar?.automatic ? (
+                        <>
+                          <h3>Secure UPI checkout</h3>
+                          <p>
+                            We’ll hold this kit while you pay. The rental is
+                            confirmed after FamGateway verifies the exact total.
+                          </p>
+                          <Breakdown q={q} />
+                        </>
+                      ) : (
+                        <>
+                          <h3>Manual payment after review</h3>
+                          <label className="check">
+                            <input required type="checkbox" />I choose manual
+                            review while online payments are offline.
+                          </label>
+                          <p>
+                            We will verify your contact details and rental
+                            charges before handover. There is no charge now.
+                            Return the full kit on time. Extensions need
+                            approval. Any damage deduction requires a documented
+                            review.
+                          </p>
+                        </>
+                      )}
                       {!!q.deposit && (
                         <p>Deposit refund timeline • {s.refundTimeline}</p>
                       )}
@@ -1035,13 +1079,19 @@ export function Rental({ d }: { d: Shop }) {
                         className="btn"
                         disabled={busy || !available || !calendar || !start}
                       >
-                        Submit rental request <ArrowRight />
+                        {calendar?.automatic
+                          ? "Reserve & pay " + money(charge(q) + q.deposit)
+                          : "Submit rental request"}{" "}
+                        <ArrowRight />
                       </button>
                     </>
                   )}
                 </>
               )}
               <div role="alert">{msg}</div>
+              {step === 6 && calendar?.automatic && msg && (
+                <a href="/payment">Recover a previous checkout</a>
+              )}
             </form>
           )}
         </div>
@@ -1259,6 +1309,24 @@ export function Track({ initial }: { initial?: Access }) {
       }
     }
     read();
+    if (!initial && !location.hash && location.pathname === "/payment") {
+      try {
+        const saved = JSON.parse(
+          sessionStorage.getItem("escape-active") || "null",
+        );
+        if (saved?.requestKey)
+          api("resume", { requestKey: saved.requestKey })
+            .then((v) => {
+              if (!location.hash) {
+                location.hash = v.id + "." + v.token;
+                set(v);
+              }
+            })
+            .catch(() =>
+              show("Open your saved private link to check your payment."),
+            );
+      } catch {}
+    }
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
   }, [initial]);
@@ -1332,13 +1400,17 @@ export function Track({ initial }: { initial?: Access }) {
   return (
     <section className="stack">
       <div className="kicker">{o.id}</div>
-      <h2>{o.status}</h2>
+      <h2>
+        {o.gateway && o.status === "Pending Approval"
+          ? "Complete payment"
+          : o.status}
+      </h2>
       <p>{msg}</p>
-      <div className="two">
+      <div className={o.gateway ? "two paymentLayout" : "stack"}>
         <article className="panel stack">
           <h3>{o.title}</h3>
           <b>
-            {o.plan} · {o.days} days
+            {o.plan} · {o.days} {o.days === 1 ? "day" : "days"}
           </b>
           <p>{o.items.concat(o.additionalTitles).join(" · ")}</p>
           <p>
@@ -1347,7 +1419,12 @@ export function Track({ initial }: { initial?: Access }) {
             {stamp(o.start)} → {stamp(o.end)} IST
           </p>
           {!!o.expires && o.expires > now && !ended.includes(o.status) && (
-            <p>Temporary hold until {stamp(o.expires)}. Approval required.</p>
+            <p>
+              Temporary hold until {stamp(o.expires)}.{" "}
+              {o.gateway
+                ? "Payment verification required."
+                : "Approval required."}
+            </p>
           )}
           {stages.indexOf(o.status) >= 7 && stages.indexOf(o.status) <= 10 && (
             <strong>
@@ -1362,7 +1439,9 @@ export function Track({ initial }: { initial?: Access }) {
             !b.revenue &&
             !b.held &&
             b.status === "Unpaid"
-              ? "Payment cancelled"
+              ? o.gateway
+                ? "Check payment status above"
+                : "Payment cancelled"
               : b.status}
           </h3>
           <p>{o.instructions}</p>
@@ -1382,6 +1461,18 @@ export function Track({ initial }: { initial?: Access }) {
             paid={o.payments.some((p: any) => p.verified)}
           />
         </article>
+        {o.gateway && o.gateway.state !== "paid" && (
+          <Upi
+            key={a.id}
+            id={a.id}
+            token={a.token}
+            initial={o.gateway}
+            onChange={() => set({ ...a })}
+          />
+        )}
+      </div>
+      <div className={o.gateway ? "two" : "stack"}>
+        {o.gateway && <PrivateLink access={a} />}
         <article className="panel">
           <h3>Order timeline</h3>
           {o.history.map((h: any, i: number) => (
@@ -1390,9 +1481,10 @@ export function Track({ initial }: { initial?: Access }) {
               <small>{stamp(h.at)}</small>
             </div>
           ))}
-          {!ended.includes(o.status) && (
-            <p>Next • {stages[stages.indexOf(o.status) + 1]}</p>
-          )}
+          {!ended.includes(o.status) &&
+            (!o.gateway || o.gateway.state === "paid") && (
+              <p>Next • {stages[stages.indexOf(o.status) + 1]}</p>
+            )}
         </article>
       </div>
       {o.requests.map((r: any) => (

@@ -47,3 +47,7 @@ Run `node tests/rental-health.mjs https://your-staging-host.example` against the
 After the V2.1 migration run [the read-only access check](verify-rental-access.sql) in Supabase SQL Editor. All five columns should be true. If any fail, pause promotion and inspect grants, RLS, the receipt trigger and allocation exclusion constraint. Do not grant browser roles direct table access. Verify the original order, payment and equipment counts before reopening. The current site remains on https://www.glodcore.in and Instagram uses @escapearena.in.
 
 To reconcile a pending refund, select the original request reference in the order ledger. Record the new, independently verified transaction reference and the actual amount returned. Partial settlements reduce the selected request's remaining amount. Pending requests reserve funds and block fulfilment. Review older unresolved entries before dispatch. These ledger actions record manual transactions only. They never send money.
+
+## Automatic rental payment prerequisite
+
+Follow [the payment release checklist](rental-payment-release.md) before accepting any paid bookings. The gateway migration follows the operations migration. The two switches default to off. The previous V2 preflight alone is insufficient.
