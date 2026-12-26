@@ -1,6 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { Config, check, configSchema, validate, shop } from "./config";
+import {
+  Config,
+  check,
+  configSchema,
+  validate,
+  shop,
+  permitted,
+  bundle,
+} from "./config";
 import {
   supportTopics,
   publicTopics,
@@ -107,6 +115,7 @@ export type Ticket = {
   days: number;
   amount: number;
   response: string;
+  thread?: { at: number; from: "Escape" | "Customer"; message: string }[];
   secret: string;
   kind: string;
 };
@@ -174,6 +183,8 @@ export function reservationStatus(c: Config, now: number) {
   const s = c.settings;
   if (s.maintenance || s.paused || !s.deliveryEnabled || !s.policiesApproved)
     return "Reservations are paused. Contact Escape for reopening information.";
+  if (!s.manualFallback)
+    return "Online checkout is unavailable. No payment has been taken. Please retry later or contact Escape.";
   if (!active(s.opens, s.closes, now))
     return now < ist(s.opens)
       ? "Requests open " + s.opens + "."
@@ -183,26 +194,6 @@ export function reservationStatus(c: Config, now: number) {
 function gate(c: Config, now: number) {
   const reason = reservationStatus(c, now);
   check(!reason, reason);
-}
-function permitted(
-  c: Config,
-  u: Config["inventory"][number],
-  start: number,
-  end: number,
-) {
-  if (
-    !u.authorised ||
-    u.state !== "Ready" ||
-    (u.blockStart && ist(u.blockStart) < end && ist(u.blockEnd) + day > start)
-  )
-    return false;
-  if (!u.supplier) return true;
-  const sp = c.suppliers.find((x) => x.id === u.supplier);
-  return (
-    sp?.permission &&
-    ist(sp.from) <= start &&
-    end <= Math.min(ist(sp.until) + day, Date.parse(sp.deadline))
-  );
 }
 const occupied = (o: Order) =>
   !ended.includes(o.status) && o.status !== "Inspected";
@@ -250,9 +241,11 @@ function price(s: State, input: z.infer<typeof selection>, now: number) {
     p = c.products.find((x) => x.id === input.product && x.approved),
     days = input.days;
   check(p && days <= c.settings.maxDays, "Choose an available rental plan.");
+  const item = p.id === "PS5" && c.settings.gtaVerified ? bundle(p) : p;
   const plan = p.plans[days - 1],
     kinds = split(p.kit),
-    items = [p.specs];
+    items = [item.specs];
+  check(plan.price <= days * 100000, "This plan needs a pricing review.");
   let extras = 0,
     discount = 0;
   check(
@@ -295,7 +288,7 @@ function price(s: State, input: z.infer<typeof selection>, now: number) {
   }
   return {
     product: p.id,
-    title: p.name,
+    title: item.name,
     plan: plan.name,
     items,
     kinds,
@@ -333,7 +326,9 @@ export function calendar(s: State, data: unknown, now: number) {
   for (let d = ist(cfg.earliest); d <= ist(cfg.latestReturn); d += day) {
     const date = dateKey(d),
       times: number[] = [];
-    let reserved = false;
+    let reserved = false,
+      temporary = false,
+      maintenance = false;
     const outside =
       d + input.days * day > ist(cfg.latestReturn) || d + day <= now;
     if (!outside)
@@ -365,12 +360,35 @@ export function calendar(s: State, data: unknown, now: number) {
           allocate({ ...s, orders: [] }, quote.kinds, start, end, now)
         ) {
           reserved = true;
+          if (!temporary)
+            temporary = !!allocate(
+              {
+                ...s,
+                orders: s.orders.filter(
+                  (o) => !o.expires || !stages.slice(0, 2).includes(o.status),
+                ),
+              },
+              quote.kinds,
+              start,
+              end,
+              now,
+            );
           reasons.add(
             "Existing reservations or overdue equipment block this slot.",
           );
         } else {
           for (const kind of new Set(quote.kinds)) {
             const units = s.config.inventory.filter((u) => u.kind === kind);
+            if (
+              units.some(
+                (u) =>
+                  u.state === "Maintenance" ||
+                  (u.blockStart &&
+                    ist(u.blockStart) < end + cfg.bufferMinutes * 60000 &&
+                    ist(u.blockEnd) + day > start),
+              )
+            )
+              maintenance = true;
             const ready = units.filter(
               (u) => u.authorised && u.state === "Ready",
             );
@@ -417,6 +435,17 @@ export function calendar(s: State, data: unknown, now: number) {
       date,
       times,
       reserved: reserved && !times.length,
+      status: times.length
+        ? "Available"
+        : outside || !handovers.some((t) => ist(date, t) > now)
+          ? "Outside rental period"
+          : temporary
+            ? "Temporarily reserved"
+            : reserved
+              ? "Fully booked"
+              : maintenance
+                ? "Maintenance"
+                : "Unavailable",
       outside: outside || !handovers.some((t) => ist(date, t) > now),
     });
   }
@@ -434,7 +463,15 @@ export function calendar(s: State, data: unknown, now: number) {
         : dates.some((d) => d.reserved)
           ? "The remaining complete kits are reserved for these dates."
           : "No authorised kit covers the full rental and inspection period.";
-  const closed = reservationStatus(s.config, now);
+  const closed =
+    reservationStatus(s.config, now) ||
+    (input.product === "PS5" &&
+    !(
+      cfg.gtaVerified &&
+      ["PS5", "CONTROLLER", "GTA6"].every((k) => kit.includes(k))
+    )
+      ? "Bundle permissions are pending."
+      : "");
   return {
     closed,
     dates,
@@ -483,6 +520,12 @@ export function createOrder(s: State, data: unknown, now: number) {
     start > now && validTime(s.config, start),
     "Choose a valid future handover time.",
   );
+  if (q.product === "PS5")
+    check(
+      cfg.gtaVerified &&
+        ["PS5", "CONTROLLER", "GTA6"].every((k) => q.kinds.includes(k)),
+      "Bundle permissions are pending.",
+    );
   const units = allocate(s, q.kinds, start, end, now);
   check(units, "This kit is no longer available for the entire rental.");
   const same = s.orders.filter(
@@ -520,8 +563,9 @@ export function createOrder(s: State, data: unknown, now: number) {
         version: s.config.version,
         at: now,
         policies: s.config.policies,
-        conditions: s.config.products.find((x) => x.id === q.product)!
-          .conditions,
+        conditions: shop(s.config, now).products.find(
+          (x) => x.id === q.product,
+        )!.conditions,
         refundTimeline: cfg.refundTimeline,
       },
       payments: [],
@@ -700,6 +744,34 @@ export function enquiry(s: State, data: unknown, now: number) {
   });
   if (o) history(o, q.topic + " requested", now);
   return { id, token, amount };
+}
+export function followUp(s: State, data: unknown, now: number) {
+  const input = z
+    .object({ id: key, token: key, ticket: key, message: text.min(2) })
+    .parse(data);
+  const ticket = s.requests.find((r) => r.id === input.ticket);
+  check(
+    ticket &&
+      ticket.topic === "Feedback" &&
+      (ticket.order
+        ? ticket.order === input.id && !!privateOrder(s, input)
+        : ticket.id === input.id && ticket.secret === hash(input.token)),
+    "Check your private feedback link.",
+  );
+  check(
+    ["New", "Reviewing", "Awaiting customer response"].includes(ticket.status),
+    "This conversation has closed.",
+  );
+  const thread = (ticket.thread ??= []);
+  check(thread.length < 40, "This thread is full. Contact support.");
+  const last = thread.at(-1);
+  check(
+    !(last?.from === "Customer" && last.message === input.message),
+    "Message already received.",
+  );
+  thread.push({ at: now, from: "Customer", message: input.message });
+  ticket.status = "Reviewing";
+  return ticket.id;
 }
 const payment = z.object({
   type: z.enum([
@@ -891,6 +963,8 @@ export function adminChange(s: State, body: unknown, now: number) {
       .object({
         status: z.enum([
           "Reviewing",
+          "Awaiting customer response",
+          "Declined",
           "Quoted",
           "Accepted",
           "Scheduled",
@@ -904,14 +978,30 @@ export function adminChange(s: State, body: unknown, now: number) {
       .parse(value);
     if (r.topic === "Feedback")
       check(
-        ["Reviewing", "Completed", "Rejected"].includes(v.status) &&
+        [
+          "Reviewing",
+          "Awaiting customer response",
+          "Declined",
+          "Completed",
+          "Rejected",
+        ].includes(v.status) &&
           !v.amount &&
           !v.kind,
         "Feedback cannot be quoted or scheduled.",
       );
+    else
+      check(
+        !["Awaiting customer response", "Declined"].includes(v.status),
+        "Choose a valid request status.",
+      );
+    if (v.status === "Awaiting customer response")
+      check(
+        v.response,
+        "Ask a question before waiting for a customer response.",
+      );
     const o = s.orders.find((x) => x.id === r.order);
     check(
-      !["Scheduled", "Completed", "Rejected"].includes(r.status) ||
+      !["Scheduled", "Completed", "Rejected", "Declined"].includes(r.status) ||
         (r.status === "Scheduled" && v.status === "Completed"),
       "Request already processed.",
     );
@@ -962,6 +1052,13 @@ export function adminChange(s: State, body: unknown, now: number) {
         ["Confirmed", "Preparing", "Out for Delivery"].includes(o.status)
       )
         move(o, "Awaiting Payment", now);
+    }
+    if (
+      r.topic === "Feedback" &&
+      v.response &&
+      (v.response !== r.response || r.thread?.at(-1)?.from === "Customer")
+    ) {
+      (r.thread ??= []).push({ at: now, from: "Escape", message: v.response });
     }
     Object.assign(r, v);
     return r.id;

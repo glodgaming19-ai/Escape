@@ -166,7 +166,7 @@ export function readSignedGatewayEvent(
 
 const orderEnvelope = z.object({
   status: z.literal("success"),
-  data: z.record(z.unknown()),
+  data: z.record(z.string(), z.unknown()),
 });
 
 export class CheckoutValidationError extends Error {}

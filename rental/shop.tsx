@@ -111,7 +111,7 @@ function campaignDates(d: Shop) {
       day: "numeric",
       month: "short",
     });
-  return fmt(d.settings.opens) + " – " + fmt(d.settings.closes);
+  return fmt(d.settings.earliest) + " – " + fmt(d.settings.latestReturn);
 }
 function Countdown({ d }: { d: Shop }) {
   const time = useTime(),
@@ -122,7 +122,11 @@ function Countdown({ d }: { d: Shop }) {
     <div className="clock">
       {time >= end ? (
         "Reservations closed"
-      ) : time >= start && d.settings.paused ? (
+      ) : d.settings.paused ||
+        !d.settings.manualFallback ||
+        !d.settings.gtaVerified ||
+        !d.settings.deliveryEnabled ||
+        !d.settings.policiesApproved ? (
         <a href="/contact">Reservations paused · Contact us</a>
       ) : (
         <>
@@ -177,10 +181,16 @@ function Hero({ d }: { d: Shop }) {
             {campaignDates(d)}
           </div>
           <h1>
-            {[
-              "DON'T BUY IT. RENT IT. GAME ON.",
-              "YOUR NEXT GAMING UPGRADE. DELIVERED.",
-            ].includes(w.headline) ? (
+            {d.settings.gtaVerified && p?.id === "PS5" ? (
+              <>
+                PS5 + GTA VI
+                <br />
+                <em>RENTAL BUNDLE</em>
+              </>
+            ) : [
+                "DON'T BUY IT. RENT IT. GAME ON.",
+                "YOUR NEXT GAMING UPGRADE. DELIVERED.",
+              ].includes(w.headline) ? (
               <>
                 YOUR NEXT
                 <br />
@@ -265,10 +275,13 @@ function Slides({ d }: { d: Shop }) {
         <div className="kicker">Featured offers &nbsp; / &nbsp; 0{idx + 1}</div>
         <h2>{s.title}</h2>
         <p>
-          {(s.id === "6" && s.copy.includes("₹250/day")
-            ? "Check your dates for extra controllers. Monitors and games on enquiry."
-            : s.copy
+          {(s.id === "2" && s.copy === "28 December – 5 January"
+            ? "Rental dates · {window}"
+            : s.id === "6" && s.copy.includes("₹250/day")
+              ? "Check your dates for extra controllers. Monitors and games on enquiry."
+              : s.copy
           )
+            .replace("{window}", campaignDates(d))
             .replace("{daily}", money(p.plans[0].price))
             .replace("{week}", money(p.plans[6].price))
             .replace("{average}", money(Math.round(p.plans[6].price / 7)))}
@@ -443,9 +456,15 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
       <Header page={page} />
       {w.announcement && <div className="notice">{w.announcement}</div>}
       {d.settings.maintenance &&
-      !["track", "contact", "feedback", "policies", ...policyPaths].includes(
-        page,
-      ) ? (
+      ![
+        "track",
+        "confirmation",
+        "payment",
+        "contact",
+        "feedback",
+        "policies",
+        ...policyPaths,
+      ].includes(page) ? (
         <main className="shell">
           <h1>Rentals are paused</h1>
           <a href="/track">Track an existing order</a>
@@ -497,10 +516,22 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                         <h2>{p.name}</h2>
                         <p>{p.specs}</p>
                         <p>{p.conditions}</p>
-                        <div className="prices">
+                        <div
+                          className="prices"
+                          style={
+                            page === "plans"
+                              ? {
+                                  display: "grid",
+                                  gridTemplateColumns:
+                                    "repeat(auto-fit,minmax(min(140px,100%),1fr))",
+                                }
+                              : undefined
+                          }
+                        >
                           {p.plans.slice(0, d.settings.maxDays).map(
                             (plan, i) =>
-                              [0, 2, d.settings.maxDays - 1].includes(i) && (
+                              (page === "plans" ||
+                                [0, 2, d.settings.maxDays - 1].includes(i)) && (
                                 <a
                                   key={i}
                                   href={
@@ -509,6 +540,19 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                                 >
                                   {i + 1} {i ? "days" : "day"}
                                   <strong>{money(plan.price)}</strong>
+                                  {page === "plans" && (
+                                    <small>
+                                      {money(Math.round(plan.price / (i + 1)))}
+                                      /day
+                                      {p.plans[0].price * (i + 1) >
+                                        plan.price &&
+                                        " · Save " +
+                                          money(
+                                            p.plans[0].price * (i + 1) -
+                                              plan.price,
+                                          )}
+                                    </small>
+                                  )}
                                 </a>
                               ),
                           )}
@@ -578,7 +622,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                 </div>
               </section>
             )}
-            {(home || page === "guide") && (
+            {(home || page === "guide" || page === "faq") && (
               <>
                 {page === "guide" && (
                   <Section label="Equipment care" title="Checked at both ends">
@@ -606,7 +650,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                 </Section>
               </>
             )}
-            {page === "track" && <Track />}
+            {["track", "confirmation", "payment"].includes(page) && <Track />}
             {page === "feedback" && (
               <section className="feedbackPage">
                 <div className="stack">
@@ -644,7 +688,14 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             {["policies", ...policyPaths].includes(page) && (
               <Policies d={d} index={policyPaths.indexOf(page)} />
             )}
-            {!["track", "contact", "feedback", "rent"].includes(page) && (
+            {![
+              "track",
+              "confirmation",
+              "payment",
+              "contact",
+              "feedback",
+              "rent",
+            ].includes(page) && (
               <div className="end panel">
                 <h2>Ready to play?</h2>
                 <a className="btn" href="/rent">
@@ -669,9 +720,16 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
       </footer>
       {sticky &&
         !d.settings.maintenance &&
-        !["track", "contact", "feedback", "rent", "plans", "rentals"].includes(
-          page,
-        ) && (
+        ![
+          "track",
+          "confirmation",
+          "payment",
+          "contact",
+          "feedback",
+          "rent",
+          "plans",
+          "rentals",
+        ].includes(page) && (
           <a className="btn sticky" href="/rent">
             Rent Now <ArrowRight />
           </a>

@@ -11,8 +11,12 @@ import {
   type Plan,
 } from "./content";
 import { localFetch } from "./local-data";
+import { permittedDatabase } from "./deployment";
 const hosted = () =>
-  Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  Boolean(
+    process.env.SUPABASE_SERVICE_ROLE_KEY &&
+    permittedDatabase(process.env.SUPABASE_URL, process.env.VERCEL_ENV),
+  );
 export const localMode = () =>
   process.env.NODE_ENV === "development" &&
   !process.env.SUPABASE_URL &&

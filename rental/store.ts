@@ -42,6 +42,9 @@ export async function readState(mode = "full", ref = ""): Promise<State> {
   }
   const state = data as State;
   state.config ??= structuredClone(defaults);
+  // Existing V2 JSON configurations predate the owner's opt-ins.
+  state.config.settings.manualFallback ??= false;
+  state.config.settings.gtaVerified ??= false;
   const website = state.config.website;
   website.instagram = currentInstagram(website.instagram);
   if (!state.revision && mode === "full") {

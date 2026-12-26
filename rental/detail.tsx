@@ -63,6 +63,14 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
       <p>
         {r.details} {r.topic === "Extension" && r.days + " extra days"}
       </p>
+      {r.thread?.map((m, i) => (
+        <p key={i}>
+          <b>
+            {m.from} · {stamp(m.at)}
+          </b>{" "}
+          {m.message}
+        </p>
+      ))}
       <form
         className="stack"
         onSubmit={(e) => {
@@ -111,7 +119,13 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
               defaultValue={r.status === "New" ? "Reviewing" : r.status}
             >
               {(r.topic === "Feedback"
-                ? ["Reviewing", "Completed", "Rejected"]
+                ? [
+                    "Reviewing",
+                    "Awaiting customer response",
+                    "Completed",
+                    "Rejected",
+                    "Declined",
+                  ]
                 : [
                     "Reviewing",
                     "Quoted",

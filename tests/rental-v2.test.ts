@@ -10,6 +10,7 @@ import {
   tracking,
   adminChange,
   enquiry,
+  followUp,
   expire,
   area,
   allocate,
@@ -25,13 +26,17 @@ function setup(): State {
   const config = structuredClone(defaults);
   Object.assign(config.settings, {
     paused: false,
+    earliest: "2026-12-28",
+    manualFallback: true,
+    gtaVerified: true,
     deliveryEnabled: true,
     policiesApproved: true,
   });
+  config.products[0].kit = "PS5,CONTROLLER,GTA6";
   config.areas = [
     { pin: "411001", locality: "Test area", distanceKm: 5, enabled: true },
   ];
-  config.inventory = ["PS5", "CONTROLLER", "GAME", "CONTROLLER"].map(
+  config.inventory = ["PS5", "CONTROLLER", "GTA6", "CONTROLLER"].map(
     (kind, i) => ({
       kind,
       id: "unit" + i,
@@ -464,9 +469,9 @@ test("stock, unrelated blocks, date cutoff and waitlist gates use the requested 
   assert.equal(result.dates.at(-1)?.outside, true);
   assert.equal(result.waitlist, false);
   createOrder(s, request, now);
-  s.config.inventory = s.config.inventory.filter((x) => x.kind !== "GAME");
+  s.config.inventory = s.config.inventory.filter((x) => x.kind !== "GTA6");
   result = calendar(s, input, now);
-  assert.ok(result.diagnostics.includes("GAME • missing units"));
+  assert.ok(result.diagnostics.includes("GTA6 • missing units"));
   assert.ok(!result.dates.some((d) => d.reserved));
   assert.ok(result.waitlist);
   s.config.settings.paused = true;
@@ -631,4 +636,98 @@ test("manual attempts never release an unpaid rental or count as verified receip
     assert.equal(balance(o).status, "Payment " + type.toLowerCase());
     assert.equal(o.payments.at(-1)?.verified, false);
   }
+});
+
+import { permittedDatabase } from "../lib/deployment";
+test("previews reject inherited production variables and production rejects staging", () => {
+  const prod = "https://ljmjxhjummdkqsyvjeaj.supabase.co",
+    staging = "https://abcdefghijklmnopqrst.supabase.co";
+  assert.ok(permittedDatabase(prod, "production"));
+  assert.ok(!permittedDatabase(prod + "/", "preview"));
+  assert.ok(!permittedDatabase(prod.toUpperCase(), "preview"));
+  assert.ok(permittedDatabase(staging, "preview"));
+  assert.ok(!permittedDatabase(staging, "production"));
+  assert.ok(!permittedDatabase("http://127.0.0.1", "preview"));
+});
+test("launch dates, advance orders, verified game, seven days and inspection cutoff", () => {
+  const s = setup();
+  const a = ist("2026-12-30", "12:00"),
+    b = ist("2027-01-06", "12:00");
+  const cfg = s.config;
+  cfg.settings.earliest = defaults.settings.earliest;
+  Object.assign(cfg.suppliers[0], {
+    until: "2027-01-06",
+    deadline: "2027-01-06T14:00:00+05:30",
+  });
+  const input = { ...request, start: a, days: 7, expected: 619900 };
+  const dates = () => calendar(s, input, now).dates;
+  assert.equal(dates()[0].date, "2026-12-30");
+  assert.ok(dates()[0].times.includes(a));
+  assert.ok(!dates()[0].times.includes(a + 7200000));
+  assert.equal(dates()[1].status, "Outside rental period");
+  assert.equal(shop(cfg, now).products[0].name, "PS5 + GTA VI Rental Bundle");
+  cfg.inventory[2].kind = "GAME";
+  assert.doesNotMatch(shop(cfg, now).products[0].name, /GTA/);
+  assert.throws(() => createOrder(s, input, now));
+  cfg.inventory[2].kind = "GTA6";
+  cfg.settings.gtaVerified = false;
+  assert.throws(() => createOrder(s, input, now), /permission/);
+  cfg.settings.gtaVerified = true;
+  cfg.settings.manualFallback = false;
+  assert.throws(() => createOrder(s, input, now), /checkout/);
+  assert.equal(s.orders.length, 0);
+  cfg.settings.manualFallback = true;
+  cfg.inventory[2].state = "Maintenance";
+  assert.equal(dates()[0].status, "Maintenance");
+  cfg.inventory[2].state = "Ready";
+  createOrder(s, input, now);
+  assert.equal(s.orders[0].end, b);
+  assert.equal(s.orders[0].title, "PS5 + GTA VI Rental Bundle");
+  assert.equal(
+    s.orders[0].agreement.conditions,
+    shop(cfg, now).products[0].conditions,
+  );
+  assert.equal(dates()[0].status, "Temporarily reserved");
+  expire(s, now + 31 * 60000);
+  assert.equal(dates()[0].status, "Available");
+  cfg.products[0].plans[0].price = 100001;
+  assert.throws(() => validate(cfg), /approved/);
+  assert.throws(
+    () => createOrder(s, { ...request, start: a, expected: 100001 }, now),
+    /pricing/,
+  );
+});
+test("private feedback threads require matching credentials and cannot book or charge", () => {
+  const s = setup(),
+    v = enquiry(
+      s,
+      {
+        topic: "Feedback",
+        area: "Payment",
+        rating: 3,
+        name: "Customer",
+        email: "guest@example.test",
+        details: "I have a question",
+      },
+      now,
+    );
+  const data = { ...v, ticket: v.id, message: "More details" };
+  assert.throws(() => followUp(s, { ...data, token: "wrong" }, now));
+  const reply = (status: string) =>
+    adminChange(
+      s,
+      {
+        op: "request",
+        id: v.id,
+        value: { status, response: "How can we help?", amount: 0, kind: "" },
+      },
+      now,
+    );
+  reply("Awaiting customer response");
+  followUp(s, data, now + 1);
+  assert.equal(s.requests[0].thread?.length, 2);
+  assert.throws(() => followUp(s, data, now + 2));
+  reply("Completed");
+  assert.throws(() => followUp(s, { ...data, message: "another" }, now + 3));
+  assert.equal(s.orders.length, 0);
 });

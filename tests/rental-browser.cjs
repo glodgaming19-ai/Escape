@@ -130,13 +130,16 @@ async function ready() {
       earliest: date(2),
       latestReturn: date(11),
       paused: false,
+      manualFallback: true,
+      gtaVerified: true,
       policiesApproved: true,
       deliveryEnabled: true,
     });
     cfg.areas = [
       { pin: "411001", locality: "Sample", distanceKm: 5, enabled: true },
     ];
-    cfg.inventory = ["PS5", "GAME", "CONTROLLER", "CONTROLLER"].map(
+    cfg.products[0].kit = "PS5,CONTROLLER,GTA6";
+    cfg.inventory = ["PS5", "GTA6", "CONTROLLER", "CONTROLLER"].map(
       (kind, i) => ({
         kind,
         id: "unit" + i,
@@ -339,7 +342,18 @@ async function ready() {
     await page.getByText("Feedback · Test Visitor · Reviewing").waitFor();
     await page.goto(link);
     await page.getByText("Thanks for the suggestion").waitFor();
-    console.log("Visitor feedback, staff queue and private reply passed");
+    await page.getByLabel("Follow-up message").fill("Please include close ups");
+    await page.getByRole("button", { name: "Send follow-up" }).click();
+    await page.getByText("Please include close ups").waitFor();
+    assert.equal(
+      (await api({ action: "admin" })).requests
+        .find((r) => r.topic === "Feedback")
+        .thread.at(-1).from,
+      "Customer",
+    );
+    console.log(
+      "Visitor feedback, staff queue, private reply and follow-up passed",
+    );
     if (evidence) {
       for (const name of [
         "Orders",

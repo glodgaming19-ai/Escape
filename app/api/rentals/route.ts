@@ -15,6 +15,7 @@ import {
   createOrder,
   replay,
   enquiry,
+  followUp,
   hash,
   privateOrder,
   tracking,
@@ -32,7 +33,7 @@ async function handle(req: NextRequest) {
   try {
     const raw = await req.text();
     check(raw.length < 300000, "Request too large.");
-    const d = z.record(z.any()).parse(JSON.parse(raw)),
+    const d = z.record(z.string(), z.any()).parse(JSON.parse(raw)),
       action = z.string().max(40).parse(d.action);
     const send = (value: unknown, status = 200) => {
       const response = out(value, status);
@@ -165,7 +166,15 @@ async function handle(req: NextRequest) {
     }
     if (!staff) {
       if (
-        !["area", "calendar", "track", "order", "ask", "vital"].includes(action)
+        ![
+          "area",
+          "calendar",
+          "track",
+          "order",
+          "followup",
+          "ask",
+          "vital",
+        ].includes(action)
       )
         return send({ error: "Unknown request." }, 400);
       const ip =
@@ -174,7 +183,7 @@ async function handle(req: NextRequest) {
         "local";
       const { data } = await db().rpc("consume_limit", {
         p_key: hash("v2:" + action + ":" + ip),
-        p_max: ["order", "ask"].includes(action) ? 12 : 250,
+        p_max: ["order", "followup", "ask"].includes(action) ? 12 : 250,
       });
       if (data !== true)
         return send(
@@ -268,6 +277,13 @@ async function handle(req: NextRequest) {
           d.revision === s.revision,
           "Another update arrived. Refresh and retry.",
         );
+        if (d.op === "configure" && staff!.role !== "owner") {
+          for (const field of ["manualFallback", "gtaVerified"] as const)
+            check(
+              d.value?.settings?.[field] === s.config.settings[field],
+              "Only the owner may change checkout and game permissions.",
+            );
+        }
         const target = adminChange(s, d, now);
         await commit(
           s,
@@ -311,6 +327,10 @@ async function handle(req: NextRequest) {
           z.string().uuid().parse(d.requestKey);
           const previous = replay(s, d);
           if (previous) return send(previous);
+          check(
+            d.paymentMode === "manual" && s.config.settings.manualFallback,
+            "Online checkout is unavailable. No payment was requested. Retry later or contact Escape.",
+          );
         }
         const r =
           action === "order" ? createOrder(s, d, now) : enquiry(s, d, now);
@@ -325,6 +345,12 @@ async function handle(req: NextRequest) {
         }
         return send(r);
       }
+      case "followup": {
+        check(s.revision >= 0, "Feedback updates are offline.");
+        const target = followUp(s, d, now);
+        await commit(s, "customer", "followup", target);
+        return send({ ok: true });
+      }
       case "track": {
         if (String(d.id).startsWith("ESC-ASK-")) {
           const t = s.requests.find(
@@ -335,6 +361,7 @@ async function handle(req: NextRequest) {
             id: t.id,
             topic: t.topic,
             response: t.response,
+            thread: t.thread,
             status: t.status,
             amount: t.amount,
           });

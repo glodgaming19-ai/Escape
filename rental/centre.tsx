@@ -747,7 +747,14 @@ export function Centre({
             >
               <option value="">All statuses</option>
               {(page === "Feedback"
-                ? ["New", "Reviewing", "Resolved", "Closed"]
+                ? [
+                    "New",
+                    "Reviewing",
+                    "Awaiting customer response",
+                    "Resolved",
+                    "Closed",
+                    "Rejected",
+                  ]
                 : [...stages, "Expired", "Cancelled", "Rejected"]
               ).map((x) => (
                 <option key={x}>{x}</option>
@@ -1203,6 +1210,7 @@ export function Centre({
                           r.order,
                           r.details,
                           r.response,
+                          r.thread?.map((m) => m.message).join(" "),
                           r.area,
                         ]
                           .join(" ")
@@ -1271,6 +1279,23 @@ export function Centre({
                           {scores.length} ratings · {selected.length} matching
                           submissions
                         </small>
+                        {!!selected.length && (
+                          <button
+                            className="icon"
+                            onClick={() =>
+                              csv(
+                                selected.map((r) => ({
+                                  Date: dateKey(r.created),
+                                  Area: r.area || "",
+                                  Rating: r.rating || "",
+                                  Status: requestStatus(r),
+                                })),
+                              )
+                            }
+                          >
+                            Export filtered ratings CSV
+                          </button>
+                        )}
                       </section>
                     )}
                     {selected.length ? (

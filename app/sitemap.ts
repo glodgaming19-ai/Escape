@@ -8,6 +8,7 @@ export default function sitemap() {
     "addons",
     "offers",
     "guide",
+    "faq",
     "contact",
     "feedback",
     "policies",

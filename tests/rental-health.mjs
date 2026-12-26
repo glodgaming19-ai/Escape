@@ -2,7 +2,17 @@ import assert from "node:assert/strict";
 
 const base = new URL(process.argv[2] || "http://127.0.0.1:3399");
 assert.ok(base.protocol === "https:" || base.hostname === "127.0.0.1");
-for (const route of ["/", "/rent", "/track", "/admin/login", "/admin"]) {
+for (const route of [
+  "/",
+  "/rent",
+  "/plans",
+  "/faq",
+  "/confirmation",
+  "/payment",
+  "/track",
+  "/admin/login",
+  "/admin",
+]) {
   const res = await fetch(new URL(route, base), {
     redirect: "manual",
     signal: AbortSignal.timeout(15000),

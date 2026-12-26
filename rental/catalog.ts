@@ -32,7 +32,7 @@ export const policyPaths = [
   "damage",
 ];
 export const policies = [
-  "An eligible adult must enter this agreement as renter or guardian. Observe all game age ratings and supervise younger players. Requests require approval, availability and verified payment of rental charges and any deposit before handover. We only supply equipment authorised for onward rental. Ownership stays with the rightful owner. You may use the kit temporarily and must never sell, transfer, pawn or sub-rent it. Each rental day lasts 24 hours from the agreed handover. Return everything on time. Request extensions in advance and wait for approval. No undisclosed late charges apply.",
+  "An eligible adult must enter this agreement as renter or guardian. Observe all game age ratings and supervise younger players. Requests require approval, availability and verified payment of rental charges and any deposit before handover. We only supply equipment authorised for onward rental. Ownership stays with the rightful owner. You may use the kit temporarily and must never sell, transfer, pawn or sub-rent it. Each rental day lasts 24 hours from the agreed handover. Game access is limited to the licensed title and rental period on the supplied console. Never share account credentials or change security settings. Report access problems to support. Sign out of personal accounts before return. Return everything on time. Request extensions in advance and wait for approval. No undisclosed late charges apply.",
   "Request cancellation or a change through Track Order as early as possible. We will confirm the outcome and any refund in writing. No undisclosed penalties apply. If we cancel, cannot supply equipment or cannot deliver, you may choose a suitable new date or a refund for unprovided service. Report defects immediately through support. We will arrange troubleshooting and an appropriate repair, replacement or refund for the affected period, subject to applicable law.",
   "We use your contact and delivery details to check eligibility, fulfil orders, process payments, provide support and maintain required records. Only authorised staff may access the delivery address. We use hosting and storage providers to operate this service. Keep private tracking links secure. Contact support to request access, corrections or deletion, subject to record-keeping obligations.",
   "Any refundable deposit is shown separately before submission. We record condition at delivery and on return. After inspection we reconcile the deposit and return the balance. We explain any proposed deductions with evidence and reasonable costs. You can challenge a deduction through support.",
@@ -64,6 +64,10 @@ export const ps5 = {
   approved: true,
   plans: launchPlans,
 };
+export const rentalWindow = {
+  earliest: "2026-12-30",
+  latestReturn: "2027-01-06",
+};
 export const launchSlides = [
   [
     "NEXT-GEN GAMING. DELIVERED.",
@@ -73,7 +77,7 @@ export const launchSlides = [
   ],
   [
     "NEW YEAR. NEW GAME.",
-    "28 December – 5 January",
+    "Rental dates · {window}",
     "Reserve Your Console",
     "/rent",
   ],
@@ -113,7 +117,7 @@ export const launchSlides = [
     ([1, 2, 4, 5].includes(i) ? "/campaign" : "/promo") + (i + 1) + "-sm.webp",
   position: i + 1,
   from: "2026-01-01",
-  until: "2027-01-05",
+  until: rentalWindow.latestReturn,
   enabled: i !== 3,
   rightsVerified: false,
 }));
@@ -158,11 +162,12 @@ export const website = {
 export const controls = {
   opens: "2026-12-28",
   closes: "2027-01-05",
-  earliest: "2026-12-28",
-  latestReturn: "2027-01-05",
+  ...rentalWindow,
+  manualFallback: false,
+  gtaVerified: false,
   maxDays: 7,
-  handoverTimes: "10:00,14:00,18:00",
-  collectionTimes: "10:00,14:00,18:00",
+  handoverTimes: "10:00,12:00,14:00,18:00",
+  collectionTimes: "10:00,12:00,14:00,18:00",
   bufferMinutes: 120,
   holdMinutes: 30,
   deliveryEnabled: false,
@@ -239,8 +244,8 @@ export function requestStatus(r: { topic: string; status: string }) {
   return r.topic === "Feedback"
     ? r.status === "Completed"
       ? "Resolved"
-      : r.status === "Rejected"
-        ? "Closed"
+      : r.status === "Declined"
+        ? "Rejected"
         : r.status
     : r.status;
 }
@@ -249,6 +254,7 @@ export const feedbackAreas = [
   "Booking",
   "Delivery",
   "Equipment",
+  "Payment",
   "Customer support",
   "Other",
 ];

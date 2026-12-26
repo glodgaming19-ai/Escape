@@ -250,6 +250,7 @@ type Slot = {
   date: string;
   times: number[];
   reserved: boolean;
+  status: string;
   outside: boolean;
 };
 export function Rental({ d }: { d: Shop }) {
@@ -468,7 +469,17 @@ export function Rental({ d }: { d: Shop }) {
           }
         }
         const requestKey = lastSubmission.current.key;
-        const r = await api("order", { ...body, requestKey });
+        const r = await api("order", {
+          ...body,
+          requestKey,
+          paymentMode: "manual",
+        });
+        // The private fragment survives a refresh without entering server logs.
+        window.history.replaceState(
+          null,
+          "",
+          "/confirmation#" + r.id + "." + r.token,
+        );
         done(r);
         window.scrollTo(0, 0);
       }
@@ -798,16 +809,13 @@ export function Rental({ d }: { d: Shop }) {
                           return (
                             <button
                               key={key}
+                              aria-description={
+                                t?.status || "Outside rental period"
+                              }
                               title={
                                 key +
                                 " • " +
-                                (!t || t.outside
-                                  ? "Outside rental period"
-                                  : t.reserved
-                                    ? "Reserved"
-                                    : t.times.length
-                                      ? "Available"
-                                      : "Unavailable")
+                                (t?.status || "Outside rental period")
                               }
                               aria-pressed={date === key}
                               className={
@@ -839,6 +847,23 @@ export function Rental({ d }: { d: Shop }) {
                       White • Available &nbsp; Amber • Reserved &nbsp; Grey •
                       Unavailable · Dashed • Outside period · Cyan • Selected
                     </small>
+                    {[
+                      "Temporarily reserved",
+                      "Fully booked",
+                      "Maintenance",
+                    ].map((status) => {
+                      const matching = dates.filter(
+                        (t) => t.date.startsWith(month) && t.status === status,
+                      );
+                      return matching.length ? (
+                        <small key={status}>
+                          {status} ·{" "}
+                          {matching
+                            .map((t) => Number(t.date.slice(-2)))
+                            .join(", ")}
+                        </small>
+                      ) : null;
+                    })}
                     <div className="row">
                       {dates
                         .find((x) => x.date === date)
@@ -983,6 +1008,10 @@ export function Rental({ d }: { d: Shop }) {
                   ) : (
                     <>
                       <h3>Manual payment after review</h3>
+                      <label className="check">
+                        <input required type="checkbox" />I choose manual review
+                        while online payments are offline.
+                      </label>
                       <p>
                         We will verify your contact details and rental charges
                         before handover. There is no charge now. Return the full
@@ -1138,6 +1167,82 @@ function Pass({ value }: { value: string }) {
     </div>
   );
 }
+function FeedbackThread({
+  ticket,
+  access,
+  refresh,
+}: {
+  ticket: any;
+  access: Access;
+  refresh: () => void;
+}) {
+  const [message, setMessage] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  return (
+    <div className="stack">
+      {ticket.thread?.length ? (
+        ticket.thread.map(
+          (m: { from: string; message: string; at: number }, i: number) => (
+            <p key={i}>
+              <b>
+                {m.from} · {stamp(m.at)}
+              </b>{" "}
+              {m.message}
+            </p>
+          ),
+        )
+      ) : (
+        <p>
+          {ticket.response ||
+            "Your message is with our team. Check this link for a reply."}
+        </p>
+      )}
+      {ticket.topic === "Feedback" &&
+        ["New", "Reviewing", "Awaiting customer response"].includes(
+          ticket.status,
+        ) && (
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (busy) return;
+              setBusy(true);
+              setError("");
+              try {
+                await api("followup", {
+                  ...access,
+                  ticket: ticket.id,
+                  message,
+                });
+                setMessage("");
+                refresh();
+              } catch (e) {
+                setError((e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label>
+              Follow-up message
+              <textarea
+                required
+                minLength={2}
+                maxLength={1200}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            </label>
+            <button disabled={busy} className="btn">
+              Send follow-up
+            </button>
+            <span role="alert">{error}</span>
+          </form>
+        )}
+    </div>
+  );
+}
 export function Track({ initial }: { initial?: Access }) {
   const [a, set] = useState<Access | undefined>(initial),
     [o, load] = useState<any>(),
@@ -1214,10 +1319,12 @@ export function Track({ initial }: { initial?: Access }) {
         <p>
           {o.id} · {requestStatus(o)}
         </p>
-        <p>
-          {o.response ||
-            "Your message is with our team. Check this link for a reply."}
-        </p>
+        <FeedbackThread
+          key={o.id}
+          ticket={o}
+          access={a}
+          refresh={() => set({ ...a })}
+        />
         {!!o.amount && <p>{money(o.amount)}</p>}
       </div>
     );
@@ -1291,7 +1398,7 @@ export function Track({ initial }: { initial?: Access }) {
       {o.requests.map((r: any) => (
         <div className="panel" key={r.id}>
           {r.topic} · {requestStatus(r)} {r.amount ? money(r.amount) : ""}
-          <p>{r.response}</p>
+          <FeedbackThread ticket={r} access={a} refresh={() => set({ ...a })} />
         </div>
       ))}
       <h3>Order support</h3>

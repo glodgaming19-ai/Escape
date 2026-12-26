@@ -7,6 +7,8 @@ import {
   policies,
   launchSlides,
   split,
+  day,
+  dateKey,
   ist,
   active,
   Shop,
@@ -128,6 +130,8 @@ export const configSchema = z.object({
     }),
   ),
   settings: z.object({
+    manualFallback: flag.default(false),
+    gtaVerified: flag.default(false),
     opens: date,
     closes: date,
     earliest: date,
@@ -217,7 +221,18 @@ export function validate(c: Config) {
       !a.enabled || (a.approved && a.price >= a.cost),
       "Profit Guard • Approve supplier cost and cover the daily cost before enabling an add-on.",
     );
+  for (const v of c.slides) check(v.from <= v.until, "Check campaign dates.");
   for (const p of c.products) {
+    check(
+      p.plans.every((plan, i) => plan.price <= (i + 1) * 100000),
+      "Each plan must stay within the approved ₹1,000 per rental day.",
+    );
+    if (p.id === "PS5" && s.gtaVerified) {
+      check(
+        ["PS5", "CONTROLLER", "GTA6"].every((k) => split(p.kit).includes(k)),
+        "A verified PS5 bundle must reserve a PS5, CONTROLLER and GTA6 unit together.",
+      );
+    }
     check(split(p.kit).length > 0, "Specify inventory kinds for each product.");
     check(
       !p.approved || !p.deposit || !!s.refundTimeline,
@@ -251,21 +266,66 @@ export function validate(c: Config) {
       "Choose a valid coupon period and either a percentage or a fixed amount.",
     );
 }
+// A generic game unit must never be substituted for the licensed title.
+export function verifiedKit(c: Config, now: number) {
+  const kit = split(
+    c.products.find((p) => p.id === "PS5" && p.approved)?.kit || "",
+  );
+  const s = c.settings;
+  if (
+    !s.gtaVerified ||
+    !["PS5", "CONTROLLER", "GTA6"].every((k) => kit.includes(k))
+  )
+    return false;
+  // Require a common future day of coverage, including inspection time.
+  for (let d = ist(s.earliest); d < ist(s.latestReturn); d += day) {
+    for (const time of split(s.handoverTimes)) {
+      if (!split(s.collectionTimes).includes(time)) continue;
+      const start = ist(dateKey(d), time);
+      const until = start + day + s.bufferMinutes * 60000;
+      if (
+        start > now &&
+        kit.every(
+          (kind) =>
+            c.inventory.filter(
+              (u) => u.kind === kind && permitted(c, u, start, until),
+            ).length >= kit.filter((k) => k === kind).length,
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}
+export function bundle(p: Config["products"][number]) {
+  return {
+    ...p,
+    name: "PS5 + GTA VI Rental Bundle",
+    specs:
+      "PlayStation 5 · One DualSense controller · GTA VI access · HDMI and power cables",
+    conditions:
+      "GTA VI access is included for the rental period. Age restrictions apply. " +
+      p.conditions.replace(ps5.conditions, ""),
+  };
+}
 export function shop(c: Config, now: number): Shop {
+  const verified = verifiedKit(c, now);
   const { paymentInstructions, ...settings } = c.settings;
   return {
-    settings,
+    settings: { ...settings, gtaVerified: verified },
     version: c.version,
     website: { ...c.website, instagram: currentInstagram(c.website.instagram) },
     policies: c.policies,
-    products: c.products.filter((p) => p.approved),
+    products: c.products
+      .filter((p) => p.approved)
+      .map((p) => (p.id === "PS5" && verified ? bundle(p) : p)),
     online: true,
     slides: c.slides
       .filter(
         (v) =>
           v.enabled &&
           active(v.from, v.until, now) &&
-          (v.id !== "4" || v.rightsVerified),
+          (v.id !== "4" || (verified && v.rightsVerified)),
       )
       .map((v) => {
         const updated = launchSlides.find((x) => x.id === v.id);
@@ -321,4 +381,25 @@ export function shop(c: Config, now: number): Shop {
         ),
       })),
   };
+}
+
+export function permitted(
+  c: Config,
+  u: Config["inventory"][number],
+  start: number,
+  end: number,
+) {
+  if (
+    !u.authorised ||
+    u.state !== "Ready" ||
+    (u.blockStart && ist(u.blockStart) < end && ist(u.blockEnd) + day > start)
+  )
+    return false;
+  if (!u.supplier) return true;
+  const sp = c.suppliers.find((x) => x.id === u.supplier);
+  return (
+    sp?.permission &&
+    ist(sp.from) <= start &&
+    end <= Math.min(ist(sp.until) + day, Date.parse(sp.deadline))
+  );
 }
