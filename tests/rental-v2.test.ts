@@ -302,6 +302,32 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
         "utf8",
       ),
     );
+    await db.exec(
+      "create schema auth;create table auth.users(id uuid primary key);create table profiles(id uuid primary key,role text)",
+    );
+    await db.exec(
+      await readFile(
+        "supabase/migrations/20261226000000_rental_operations.sql",
+        "utf8",
+      ),
+    );
+    const owner = "00000000-0000-4000-8000-000000000001",
+      member = "00000000-0000-4000-8000-000000000002";
+    await db.query("insert into auth.users values($1),($2)", [owner, member]);
+    await db.query("insert into rental_staff values($1,'owner')", [owner]);
+    await db.query("select rental_assign($1,$2,'support')", [owner, member]);
+    await assert.rejects(
+      db.query("select rental_assign($1,$2,'admin')", [member, owner]),
+    );
+    await db.query("select rental_assign($1,$2,'revoked')", [owner, member]);
+    assert.equal(
+      (
+        await db.query<{ role: string }>("select rental_role($1) role", [
+          member,
+        ])
+      ).rows[0].role,
+      "revoked",
+    );
     const s = setup();
     createOrder(s, request, now);
     const commit = async (v: number) =>
@@ -313,6 +339,29 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
       ).rows[0].ok;
     assert.equal(await commit(0), true);
     assert.equal(await commit(0), false);
+    const lookup = await db.query<{ data: { count: number } }>(
+      "select rental_orders_page('test','','2026-12-28',0) data",
+    );
+    assert.equal(lookup.rows[0].data.count, 1);
+    s.orders[0].payments.push({
+      reference: "Receipt42",
+      method: "Cash",
+      verified: true,
+      at: now,
+      amount: 99900,
+      type: "Rental",
+      evidence: "",
+    });
+    await db.query("update rental_records set detail=$1 where kind='orders'", [
+      JSON.stringify(s.orders[0]),
+    ]);
+    await assert.rejects(
+      db.query("insert into rental_records values('orders','collision',$1)", [
+        JSON.stringify(s.orders[0]),
+      ]),
+      { code: "23505" },
+    );
+    s.orders[0].payments = [];
     s.orders.push({ ...s.orders[0], id: "other" });
     await assert.rejects(commit(1), { code: "23P01" });
     assert.equal(
@@ -323,10 +372,53 @@ test("PostgreSQL rejects stale revisions, overlapping allocations and public acc
       ).rows[0].revision,
       1,
     );
+    for (const mode of ["overview", "calendar"]) {
+      const result = await db.query("select rental_view($1)", [mode]);
+      assert.ok(!JSON.stringify(result.rows).includes(request.customer.email));
+    }
     await db.exec("set role anon");
+    await assert.rejects(db.query("select rental_view('overview')"));
+    await assert.rejects(db.query("select * from rental_staff"));
     await assert.rejects(db.query("select rental_read()"));
     await assert.rejects(db.query("select * from rental_records"));
   } finally {
     await db.close();
   }
+});
+test("resubmission replays the private receipt and creates each enquiry once", () => {
+  const s = setup(),
+    input = {
+      ...request,
+      requestKey: crypto.randomUUID(),
+      monitor: true,
+      gamesRequested: "Football",
+    };
+  const first = createOrder(s, input, now);
+  assert.deepEqual(createOrder(s, input, now + 500), first);
+  assert.equal(s.orders.length, 1);
+  assert.equal(s.requests.length, 2);
+  assert.ok(s.requests.every((t) => t.order === first.id));
+  assert.throws(() => createOrder(s, { ...input, monitor: false }, now));
+  assert.ok(!JSON.stringify(tracking(s, s.orders[0])).includes("requestHash"));
+});
+test("stock, unrelated blocks, date cutoff and waitlist gates use the requested interval", () => {
+  const s = setup(),
+    input = { product: "PS5", days: 3 };
+  Object.assign(s.config.addons[0], {
+    enabled: true,
+    approved: true,
+    cost: 20000,
+  });
+  let result = calendar(s, input, now);
+  assert.equal(result.extras[start].extra, 1);
+  assert.equal(result.dates.at(-1)?.outside, true);
+  assert.equal(result.waitlist, false);
+  createOrder(s, request, now);
+  s.config.inventory = s.config.inventory.filter((x) => x.kind !== "GAME");
+  result = calendar(s, input, now);
+  assert.ok(result.diagnostics.includes("GAME • missing units"));
+  assert.ok(!result.dates.some((d) => d.reserved));
+  assert.ok(result.waitlist);
+  s.config.settings.paused = true;
+  assert.equal(calendar(s, input, now).waitlist, false);
 });

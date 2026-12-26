@@ -1,15 +1,19 @@
+import { traced } from "../../../rental/monitor";
 import { deliver } from "../../../rental/mail";
 import { after, NextRequest, NextResponse } from "next/server";
-import { admin } from "../../../lib/admin";
+import { health, measure } from "../../../rental/monitor";
+import { staffMember } from "../../../lib/admin";
 import { allowedOrigin } from "../../../lib/request-origin";
 import { db } from "../../../lib/db";
 import { z } from "zod";
 import { commit, readState } from "../../../rental/store";
 import {
   adminChange,
+  expire,
   area,
   calendar,
   createOrder,
+  replay,
   enquiry,
   hash,
   privateOrder,
@@ -21,19 +25,140 @@ const out = (v: unknown, status = 200) =>
     status,
     headers: { "Cache-Control": "private, no-store" },
   });
-export async function POST(req: NextRequest) {
+async function handle(req: NextRequest) {
+  if (Number(req.headers.get("content-length")) > 300000)
+    return Response.json({ error: "Request too large." }, { status: 413 });
   if (!allowedOrigin(req, true)) return out({ error: "Invalid origin." }, 403);
   try {
     const raw = await req.text();
     check(raw.length < 300000, "Request too large.");
-    const d = JSON.parse(raw),
+    const d = z.record(z.any()).parse(JSON.parse(raw)),
       action = z.string().max(40).parse(d.action);
-    const staff = ["admin", "change", "scan"].includes(action)
-      ? await admin()
-      : null;
-    if (["admin", "change", "scan"].includes(action) && !staff)
-      return out({ error: "Sign in required." }, 401);
+    const send = (value: unknown, status = 200) => {
+      const response = out(value, status);
+      if (
+        [
+          "track",
+          "calendar",
+          "order",
+          "ask",
+          "admin",
+          "change",
+          "area",
+          "orders",
+          "diagnose",
+          "queue",
+        ].includes(action)
+      )
+        response.headers.set("X-Operation", "rentals." + action);
+      return response;
+    };
+    const restricted = [
+      "admin",
+      "change",
+      "scan",
+      "assign",
+      "queue",
+      "health",
+      "diagnose",
+      "orders",
+    ].includes(action);
+    const staff = restricted ? await staffMember() : null;
+    if (restricted && !staff) return send({ error: "Sign in required." }, 401);
+    if (staff) {
+      const limit = await db().rpc("consume_limit", {
+        p_key: hash("staff:" + staff.id),
+        p_max: 600,
+      });
+      if (limit.data !== true)
+        return send({ error: "Please slow down and retry." }, 429);
+      if (action === "queue") {
+        const s = await readState();
+        const rows =
+          staff.role === "support"
+            ? s.requests.map((r) => ({
+                id: r.id,
+                email: r.email,
+                topic: r.topic,
+                status: r.status,
+                details: r.details,
+              }))
+            : staff.role === "delivery"
+              ? s.orders
+                  .filter((o) =>
+                    [
+                      "Preparing",
+                      "Out for Delivery",
+                      "Collection Scheduled",
+                      "Return Due",
+                    ].includes(o.status),
+                  )
+                  .map((o) => ({
+                    id: o.id,
+                    start: new Date(o.start).toISOString(),
+                    end: new Date(o.end).toISOString(),
+                    address: o.customer.address,
+                    phone: o.customer.phone,
+                    status: o.status,
+                  }))
+              : staff.role === "finance"
+                ? s.orders.flatMap((o) =>
+                    o.payments.map((p) => ({
+                      id: o.id,
+                      type: p.type,
+                      paise: p.amount,
+                      reference: p.reference,
+                      verified: p.verified,
+                    })),
+                  )
+                : [];
+        return send(rows);
+      }
+      if (!["owner", "admin"].includes(staff.role))
+        return send({ error: "Access denied." }, 403);
+      if (action === "orders") {
+        const filter = z
+          .object({
+            query: z.string().max(254),
+            date: z.union([z.literal(""), z.string().date()]),
+            status: z.string().max(50),
+            offset: z.number().int().min(0).max(1000000),
+          })
+          .parse(d);
+        const result = await db().rpc("rental_orders_page", {
+          term: filter.query.trim(),
+          since_date: filter.date || null,
+          state_filter: filter.status,
+          offset_rows: filter.offset,
+        });
+        check(
+          !result.error,
+          "Order search unavailable. Check the operations migration.",
+        );
+        const slice = { orders: result.data.rows };
+        expire(slice, Date.now());
+        return send(result.data);
+      }
+      if (action === "assign" || action === "health") {
+        if (staff.role !== "owner")
+          return send({ error: "Owner access required." }, 403);
+        if (action === "health") return send(health());
+        const result = await db().rpc("rental_assign", {
+          person: staff.id,
+          target_id: z.string().uuid().parse(d.id),
+          permission: z
+            .enum(["admin", "delivery", "finance", "support", "revoked"])
+            .parse(d.role),
+        });
+        check(!result.error, "Check the staff ID and owner permissions.");
+        return send({ ok: true });
+      }
+    }
     if (!staff) {
+      if (
+        !["area", "calendar", "track", "order", "ask", "vital"].includes(action)
+      )
+        return send({ error: "Unknown request." }, 400);
       const ip =
         req.headers.get("x-vercel-forwarded-for") ||
         req.headers.get("x-real-ip") ||
@@ -43,7 +168,7 @@ export async function POST(req: NextRequest) {
         p_max: ["order", "ask"].includes(action) ? 12 : 250,
       });
       if (data !== true)
-        return out(
+        return send(
           {
             error:
               "Service unavailable or too many requests. Try again in a few minutes.",
@@ -51,19 +176,76 @@ export async function POST(req: NextRequest) {
           429,
         );
     }
-    const s = await readState(),
+    if (action === "vital") {
+      const sample = z
+        .object({
+          metric: z.enum(["INP", "LCP", "CLS", "TTFB"]),
+          value: z.number().min(0).max(300000),
+        })
+        .parse(d);
+      measure("browser." + sample.metric, sample.value);
+      return send({ ok: true });
+    }
+    if (action === "area") {
+      const { data, error } = await db().rpc("rental_catalog");
+      check(!error && data, "Delivery areas have not been configured yet.");
+      return send({
+        eligible: area(
+          data,
+          z.string().max(160).parse(d.query),
+          z
+            .string()
+            .regex(/^\d{6}$/)
+            .optional()
+            .parse(d.pin),
+        ),
+      });
+    }
+    const mode =
+      action === "admin" && d.overview
+        ? "overview"
+        : action === "calendar" || action === "diagnose"
+          ? "calendar"
+          : action === "track"
+            ? "track"
+            : "full";
+    const s = await readState(
+        mode,
+        mode === "track" ? z.string().max(80).parse(d.id) : "",
+      ),
       now = Date.now();
     switch (action) {
       case "admin":
-        return out(s);
+        return send(s);
       case "scan": {
         const o = s.orders.find(
           (x) => x.pass && x.pass === d.pass && x.status === "Out for Delivery",
         );
         check(o, "No eligible handover found.");
-        return out({ id: o.id });
+        return send({ id: o.id });
       }
       case "change": {
+        if (d.op === "payment") {
+          const entry = s.orders
+            .find((o) => o.id === d.id)
+            ?.payments.find(
+              (p) =>
+                p.reference.toLowerCase() ===
+                String(d.value?.reference).trim().toLowerCase(),
+            );
+          if (entry) {
+            check(
+              entry.amount === d.value.amount &&
+                entry.type === d.value.type &&
+                entry.method === d.value.method?.trim() &&
+                entry.evidence === d.value.evidence?.trim() &&
+                (entry.verified === d.value.verified ||
+                  ["Failed", "Pending refund"].includes(entry.type)),
+              "This payment reference already has different details.",
+            );
+            return send({ ok: true, replayed: true });
+          }
+        }
         check(
           d.revision === s.revision,
           "Another update arrived. Refresh and retry.",
@@ -85,28 +267,37 @@ export async function POST(req: NextRequest) {
               console.warn("Rental update not sent", changed.id);
           });
         }
-        return out({ ok: true });
+        return send({ ok: true });
       }
-      case "area":
-        return out({
-          eligible: area(
-            s.config,
-            z.string().max(160).parse(d.query),
-            z
-              .string()
-              .regex(/^\d{6}$/)
-              .optional()
-              .parse(d.pin),
-          ),
-        });
-      case "calendar":
-        return out(calendar(s, d, now));
+      case "diagnose":
+        return send(calendar(s, d, now));
+      case "calendar": {
+        check(
+          s.revision >= 0,
+          "Rental scheduling is offline while the database is upgraded.",
+        );
+        const { diagnostics, ...result } = calendar(s, d, now);
+        return send(result);
+      }
       case "order":
       case "ask": {
+        if (action === "order") {
+          z.string().uuid().parse(d.requestKey);
+          const previous = replay(s, d);
+          if (previous) return send(previous);
+        }
         const r =
           action === "order" ? createOrder(s, d, now) : enquiry(s, d, now);
-        await commit(s, "customer", action, r.id);
-        return out(r);
+        try {
+          await commit(s, "customer", action, r.id);
+        } catch (error) {
+          if (action === "order") {
+            const previous = replay(await readState(), d);
+            if (previous) return send(previous);
+          }
+          throw error;
+        }
+        return send(r);
       }
       case "track": {
         if (String(d.id).startsWith("ESC-ASK-")) {
@@ -114,7 +305,7 @@ export async function POST(req: NextRequest) {
             (x) => x.id === d.id && x.secret === hash(String(d.token)),
           );
           check(t, "Check your enquiry credentials.");
-          return out({
+          return send({
             id: t.id,
             topic: t.topic,
             response: t.response,
@@ -122,10 +313,10 @@ export async function POST(req: NextRequest) {
             amount: t.amount,
           });
         }
-        return out(tracking(s, privateOrder(s, d)));
+        return send(tracking(s, privateOrder(s, d)));
       }
       default:
-        return out({ error: "Unknown request." }, 404);
+        return send({ error: "Unknown request." }, 404);
     }
   } catch (e) {
     if (e instanceof RentalError) return out({ error: e.message }, 409);
@@ -152,3 +343,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = traced("rentals", handle);

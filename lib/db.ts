@@ -29,7 +29,18 @@ export function db() {
   return createClient(
     process.env.SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth },
+    {
+      auth,
+      global: {
+        fetch: (input, init) =>
+          fetch(input, {
+            ...init,
+            signal: init?.signal
+              ? AbortSignal.any([init.signal, AbortSignal.timeout(12000)])
+              : AbortSignal.timeout(12000),
+          }),
+      },
+    },
   );
 }
 async function readPublicContent() {
@@ -50,7 +61,14 @@ const readCachedPublicContent = unstable_cache(
   },
 );
 export async function content() {
-  const defaults = { plans, settings, offers: offers as Offer[], events, faq, slideshow: undefined as Slideshow | undefined };
+  const defaults = {
+    plans,
+    settings,
+    offers: offers as Offer[],
+    events,
+    faq,
+    slideshow: undefined as Slideshow | undefined,
+  };
   if (!configured()) return { ...defaults, online: false };
   const result = await (
     localMode() ? readPublicContent() : readCachedPublicContent()
@@ -63,7 +81,8 @@ export async function content() {
     ...value,
     settings: { ...settings, ...value.settings },
     offers:
-      !value.slideshow && value.offers &&
+      !value.slideshow &&
+      value.offers &&
       !value.offers.some(
         (offer: typeof longOffer) => offer.href === longOffer.href,
       )

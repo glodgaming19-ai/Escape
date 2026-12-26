@@ -32,13 +32,18 @@ export function balance(o: Price & { payments: Payment[] }) {
     paid: due <= 0 && security <= 0,
     refunded: sum("Deposit refund"),
     deductions: sum("Deduction"),
-    status:
-      sum("Refund") && revenue === 0
-        ? "Refunded"
-        : due <= 0
-          ? "Paid"
-          : revenue
-            ? "Part paid"
-            : "Unpaid",
+    status: o.payments.some((p) => p.type === "Pending refund")
+      ? "Refund pending"
+      : !revenue && !charge(o) && !o.deposit
+        ? "No payment required"
+        : o.payments.at(-1)?.type === "Failed" && (due > 0 || security > 0)
+          ? "Payment failed"
+          : sum("Refund") && revenue === 0
+            ? "Refunded"
+            : due <= 0 && security <= 0
+              ? "Paid"
+              : revenue
+                ? "Part paid"
+                : "Unpaid",
   };
 }

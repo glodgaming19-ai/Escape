@@ -16,7 +16,7 @@ export const localAdmin = {
 };
 const directory =
   process.env.ESCAPE_LOCAL_DATA_DIR || join(process.cwd(), ".escape-local");
-const passwordFile = join(directory, "admin-password.txt");
+const sessionKeyFile = join(directory, "session-key");
 const local = globalThis as typeof globalThis & {
   escapeLocal?: Promise<PGlite>;
 };
@@ -64,12 +64,9 @@ async function open() {
   );
   try {
     await writeFile(
-      passwordFile,
+      sessionKeyFile,
       randomBytes(18).toString("base64url") + "\n",
       { flag: "wx", mode: 0o600 },
-    );
-    console.info(
-      "Escape local admin password saved to .escape-local/admin-password.txt",
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -230,18 +227,21 @@ export async function localFetch(
 }
 
 async function adminSecret() {
-  return (await readFile(passwordFile, "utf8")).trim();
+  return (await readFile(sessionKeyFile, "utf8")).trim();
 }
 const digest = (value: string) => createHash("sha256").update(value).digest();
 export async function localSignIn(email: string, password: string) {
-  const secret = await adminSecret();
+  const secret = process.env.ESCAPE_DEV_PASSWORD;
+  if (!secret || secret.length < 12) return null;
   if (
     email.toLowerCase() !== localAdmin.email ||
     !timingSafeEqual(digest(secret), digest(password))
   )
     return null;
   const until = String(Math.floor(Date.now() / 1000) + 3600);
-  const signature = createHmac("sha256", secret).update(until).digest("hex");
+  const signature = createHmac("sha256", await adminSecret())
+    .update(until)
+    .digest("hex");
   return { access_token: until + "." + signature, expires_in: 3600 };
 }
 

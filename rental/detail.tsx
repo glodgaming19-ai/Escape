@@ -17,7 +17,7 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
       <p>
         {r.id} · {stamp(r.created)} · {r.email} · {r.order}
       </p>
-      {!r.order && r.topic === "Game or accessory" && (
+      {!r.order && ["Game or accessory", "Waitlist"].includes(r.topic) && (
         <form
           className="row"
           onSubmit={(e) => {
@@ -28,6 +28,23 @@ export function RequestCard({ r, change }: { r: Ticket; change: Change }) {
           <input name="order" placeholder="Verified order reference" required />
           <button className="icon">Link order</button>
         </form>
+      )}
+      {r.topic === "Waitlist" && (
+        <div className="row">
+          <a
+            className="icon"
+            href={
+              "mailto:" +
+              encodeURIComponent(r.email) +
+              "?subject=Escape%20rental%20availability"
+            }
+          >
+            Contact customer
+          </a>
+          <a className="icon" href="/rent" target="_blank" rel="noopener">
+            Check dates & create order
+          </a>
+        </div>
       )}
       <p>
         {r.details} {r.topic === "Extension" && r.days + " extra days"}

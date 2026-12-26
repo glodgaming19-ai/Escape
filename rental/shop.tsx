@@ -32,15 +32,24 @@ import {
   stamp,
   active,
 } from "./catalog";
+import { Vitals } from "./vitals";
 import { ArenaAudio } from "../components/arena-audio";
 import { playArenaSound } from "../lib/arena-sound";
-import { Rental, Support, Track } from "./checkout";
+import dynamic from "next/dynamic";
+const Rental = dynamic(() => import("./checkout").then((m) => m.Rental), {
+  loading: () => <div className="skeleton" aria-label="Loading rental plans" />,
+});
+const Support = dynamic(() => import("./checkout").then((m) => m.Support));
+const Track = dynamic(() => import("./checkout").then((m) => m.Track), {
+  loading: () => (
+    <div className="skeleton" aria-label="Loading order history" />
+  ),
+});
 const nav = [
   ["/", "Home"],
-  ["/rentals", "Rentals"],
-  ["/plans", "Rental Plans"],
+  ["/rentals", "Explore"],
   ["/offers", "Offers"],
-  ["/addons", "Add-ons"],
+
   ["/guide", "How It Works"],
   ["/track", "Track Order"],
   ["/contact", "Contact"],
@@ -114,9 +123,7 @@ function Countdown({ d }: { d: Shop }) {
       {time >= end ? (
         "Reservations closed"
       ) : time >= start && d.settings.paused ? (
-        <a href="/contact?topic=Waitlist">
-          Reservations paused · Join waitlist
-        </a>
+        <a href="/contact">Reservations paused · Contact us</a>
       ) : (
         <>
           <span>
@@ -170,17 +177,27 @@ function Hero({ d }: { d: Shop }) {
             {campaignDates(d)}
           </div>
           <h1>
-            {w.headline === "DON'T BUY IT. RENT IT. GAME ON." ? (
+            {[
+              "DON'T BUY IT. RENT IT. GAME ON.",
+              "YOUR NEXT GAMING UPGRADE. DELIVERED.",
+            ].includes(w.headline) ? (
               <>
-                DON’T BUY IT.
+                YOUR NEXT
                 <br />
-                <em>RENT IT.</em> GAME ON.
+                GAMING UPGRADE.
+                <br />
+                <em>DELIVERED.</em>
               </>
             ) : (
               w.headline
             )}
           </h1>
-          <p>{w.intro}</p>
+          <p>
+            {w.intro ===
+            "Experience next-generation gaming from the comfort of your home. Rent a PS5 with flexible packages and free doorstep delivery."
+              ? "Free delivery and collection in eligible Pune areas. Each rental day gives you a full 24 hours."
+              : w.intro}
+          </p>
           {p && (
             <div className="from">
               {p.id} rentals from <strong>{money(p.plans[0].price)}</strong>
@@ -192,7 +209,7 @@ function Hero({ d }: { d: Shop }) {
               Rent Your PS5 <ArrowRight size={19} />
             </a>
             <a className="btn ghost" href="#plans">
-              Explore Rental Plans
+              Explore the kit
             </a>
           </div>
         </div>
@@ -422,6 +439,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
         if ((e.target as Element).closest("button,a")) playArenaSound("tap");
       }}
     >
+      <Vitals />
       <Header page={page} />
       {w.announcement && <div className="notice">{w.announcement}</div>}
       {d.settings.maintenance &&
@@ -460,64 +478,48 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             </>
           )}
           <main className="shell stack">
-            {["home", "rentals", "plans", "rent"].includes(page) && (
-              <Rental d={d} page={page} />
-            )}
+            {page === "rent" && <Rental d={d} />}
             {(home || page === "offers") && <Slides d={d} />}
-            {(home || page === "rentals") && (
+            {(home || page === "rentals" || page === "plans") && (
               <>
-                <Section label="Inside the box" title="Ready to connect">
-                  <div className="grid">
-                    {[
-                      [Gamepad2, "Your console", d.products[0]?.specs],
-                      [PackageCheck, "Your games", d.products[0]?.conditions],
-                      [
-                        Truck,
-                        "Your doorstep",
-                        "Pick a handover time. We collect the kit at the agreed end of your rental.",
-                      ],
-                    ].map(
-                      ([Icon, a, b]: any) =>
-                        b && (
-                          <article className="panel" key={a}>
-                            <Icon />
-                            <h3>{a}</h3>
-                            <p>{b}</p>
-                          </article>
-                        ),
-                    )}
-                  </div>
-                </Section>
+                <section id="plans" className="showcase stack">
+                  {d.products.map((p) => (
+                    <div className="split" key={p.id}>
+                      <img
+                        loading="lazy"
+                        src={split(p.images)[0]}
+                        alt={p.name}
+                      />
+                      <div>
+                        <div className="kicker">Inside the box</div>
+                        <h2>{p.name}</h2>
+                        <p>{p.specs}</p>
+                        <p>{p.conditions}</p>
+                        <div className="prices">
+                          {p.plans.slice(0, d.settings.maxDays).map(
+                            (plan, i) =>
+                              [0, 2, d.settings.maxDays - 1].includes(i) && (
+                                <a
+                                  key={i}
+                                  href={
+                                    "/rent?product=" + p.id + "&days=" + (i + 1)
+                                  }
+                                >
+                                  {i + 1} {i ? "days" : "day"}
+                                  <strong>{money(plan.price)}</strong>
+                                </a>
+                              ),
+                          )}
+                        </div>
+                        <a className="btn" href={"/rent?product=" + p.id}>
+                          Choose this kit <ArrowRight size={18} />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </section>
                 <Checker d={d} />
               </>
-            )}
-            {(home || page === "addons") && (
-              <section className="split panel">
-                <img
-                  loading="lazy"
-                  src="/promo6.webp"
-                  alt="Two DualSense controllers"
-                />
-                <div>
-                  <div className="kicker">Accessories & games</div>
-                  <h2>Make your rental yours</h2>
-                  {d.addons.map((a) => (
-                    <p key={a.id}>
-                      {a.name} · {money(a.price)}/day, subject to availability
-                    </p>
-                  ))}
-                  <p>
-                    Ask about extra controllers, game titles and custom bundles.
-                    We’ll check availability before quoting.
-                  </p>
-                  <a
-                    className="btn ghost"
-                    href="/contact?topic=Game%20or%20accessory"
-                  >
-                    Request a quote <ArrowUpRight size={18} />
-                  </a>
-                </div>
-              </section>
             )}
             {(home || page === "guide") && (
               <>
@@ -544,14 +546,48 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                     ))}
                   </div>
                 </Section>
-                <Section label="Equipment care" title="Checked at both ends">
+              </>
+            )}
+            {(home || page === "addons") && (
+              <section className="split panel">
+                <img
+                  loading="lazy"
+                  src="/promo6.webp"
+                  alt="Two DualSense controllers"
+                />
+                <div>
+                  <div className="kicker">Accessories & games</div>
+                  <h2>Make your rental yours</h2>
+                  {d.addons.map((a) => (
+                    <p key={a.id}>
+                      {a.name} · {money(a.price)}/day, subject to availability
+                    </p>
+                  ))}
                   <p>
-                    We document console and controller function, cables,
-                    included games and existing marks before delivery. At
-                    collection we compare the same checklist. Normal wear is
-                    excluded from damage charges.
+                    Ask about extra controllers, monitors, game titles and
+                    custom bundles. We’ll check availability before quoting.
                   </p>
-                </Section>
+                  <a
+                    className="btn ghost"
+                    href="/contact?topic=Game%20or%20accessory"
+                  >
+                    Request a quote <ArrowUpRight size={18} />
+                  </a>
+                </div>
+              </section>
+            )}
+            {(home || page === "guide") && (
+              <>
+                {page === "guide" && (
+                  <Section label="Equipment care" title="Checked at both ends">
+                    <p>
+                      We document console and controller function, cables,
+                      included games and existing marks before delivery. At
+                      collection we compare the same checklist. Normal wear is
+                      excluded from damage charges.
+                    </p>
+                  </Section>
+                )}
                 <Section
                   label="Need to know"
                   title="Frequently asked questions"

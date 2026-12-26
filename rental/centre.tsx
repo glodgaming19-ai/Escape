@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useCallback, useRef } from "react";
+import { OrderPage } from "./orders";
 import { Menu, Bell, ArrowUpRight, Maximize, LogOut } from "lucide-react";
 import { State, Order } from "./engine";
 import { api, stamp, money, dateKey, day, ended, stages } from "./catalog";
@@ -28,6 +29,8 @@ const pages = [
   "Financial Analytics",
   "Offers & Coupons",
   "Promotional Banners",
+  "Waitlist",
+  "Custom Enquiries",
   "Support Requests",
   "Notifications",
   "Website Management",
@@ -62,6 +65,8 @@ function Table({
   rows: Record<string, unknown>[];
   open: (id: string) => void;
 }) {
+  const [offset, paginate] = useState(0);
+  const start = offset >= rows.length ? 0 : offset;
   return rows.length ? (
     <>
       <div className="scroll">
@@ -74,7 +79,7 @@ function Table({
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => (
+            {rows.slice(start, start + 20).map((r, i) => (
               <tr key={i}>
                 {Object.entries(r).map(([k, v]) => (
                   <td key={k}>
@@ -92,12 +97,34 @@ function Table({
           </tbody>
         </table>
       </div>
+      {rows.length > 20 && (
+        <div className="row">
+          <button
+            className="icon"
+            disabled={!start}
+            onClick={() => paginate(start - 20)}
+          >
+            Previous
+          </button>
+          {start + 1}–{Math.min(rows.length, start + 20)} of {rows.length}
+          <button
+            className="icon"
+            disabled={start + 20 >= rows.length}
+            onClick={() => paginate(start + 20)}
+          >
+            Next
+          </button>
+        </div>
+      )}
       <button className="icon" onClick={() => csv(rows)}>
         Export CSV ↓
       </button>
     </>
   ) : (
-    <p className="panel">No matching records.</p>
+    <p className="panel">
+      No matching records. Clear your filters or check again after the next
+      update.
+    </p>
   );
 }
 function Metrics({ entries }: { entries: Record<string, unknown> }) {
@@ -189,8 +216,35 @@ function Chart({ s }: { s: State }) {
     </div>
   );
 }
-export function Centre({ signedIn }: { signedIn: boolean }) {
-  const [session, login] = useState(signedIn),
+export function Centre({
+  signedIn,
+  owner = false,
+}: {
+  signedIn: boolean;
+  owner?: boolean;
+}) {
+  const [method, setMethod] = useState(""),
+    [paymentType, setType] = useState(""),
+    [command, palette] = useState(false),
+    [term, find] = useState("");
+  const [health, report] = useState<Record<string, unknown>[]>([]),
+    [diagnosis, explain] = useState("");
+  const [scope, loaded] = useState("");
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+        e.preventDefault();
+        palette((v) => !v);
+      }
+      if (e.key === "Escape") palette(false);
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+  const [action, mode] = useState("login");
+  const [interactive, setInteractive] = useState(false);
+  useEffect(() => setInteractive(true), []);
+  const session = signedIn,
     [s, load] = useState<State>(),
     [page, select] = useState("Overview"),
     [msg, set] = useState(""),
@@ -205,17 +259,26 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
     [time, tick] = useState(0),
     [chart, show] = useState(true);
   const busy = useRef(false);
+  const overview =
+    !id &&
+    ((page === "Overview" && !query && !date && !status) ||
+      (page === "Orders" && !board));
+  const latest = useRef(0);
   const refresh = useCallback(async () => {
     try {
-      const state = await api("admin");
+      const token = ++latest.current;
+      const state = await api("admin", { overview });
+      if (token !== latest.current) return;
+      loaded(overview ? "summary" : "full");
       load((v: State | undefined) =>
         !v || v.revision <= state.revision ? state : v,
       );
     } catch (e) {
       set((e as Error).message);
-      if ((e as Error).message.includes("Sign in")) login(false);
+      if (/Sign in|Access denied/.test((e as Error).message))
+        location.replace("/admin/login");
     }
-  }, []);
+  }, [overview]);
   useEffect(() => {
     if (session) refresh();
   }, [session, refresh]);
@@ -230,12 +293,16 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
         select("Orders");
       } else {
         focus("");
-        select(pages.includes(name) ? name : "Overview");
+        select(
+          pages.includes(name) || (owner && name === "Owner")
+            ? name
+            : "Overview",
+        );
       }
     }
     route();
     window.addEventListener("hashchange", route);
-    const t = setInterval(() => tick(Date.now()), 1000);
+    const t = setInterval(() => tick(Date.now()), 15000);
     return () => {
       clearInterval(t);
       window.removeEventListener("hashchange", route);
@@ -244,11 +311,13 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
   useEffect(() => {
     if (!session || page in sections) return;
     const t = setInterval(() => {
-      if (!busy.current) refresh();
+      if (!busy.current && !document.hidden) refresh();
     }, 20000);
     return () => clearInterval(t);
   }, [page, session, refresh]);
   function go(p: string) {
+    palette(false);
+    find("");
     location.hash = encodeURIComponent(p);
     if (!p.startsWith("ESC-")) {
       focus("");
@@ -279,19 +348,29 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
       <main className="shell login">
         <form
           className="panel stack"
+          method="post"
           onSubmit={async (e) => {
             e.preventDefault();
+            const loginForm = e.currentTarget;
             const res = await fetch("/api/admin", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                action: "login",
+                action,
                 ...values(e.currentTarget),
               }),
             });
             if (res.ok) {
-              login(true);
-              set("");
+              if (action === "recover") {
+                mode("reset");
+                set(
+                  "If your email is registered, enter the code sent to your inbox.",
+                );
+              } else if (action === "reset") {
+                mode("login");
+                set("Password updated. Sign in again.");
+                loginForm.reset();
+              } else location.replace("/admin");
             } else
               set(
                 (await res.json().catch(() => null))?.error ||
@@ -305,21 +384,65 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
             Staff email
             <input type="email" required name="email" autoComplete="username" />
           </label>
-          <label>
-            Password
-            <input
-              type="password"
-              name="password"
-              required
-              autoComplete="current-password"
-            />
-          </label>
-          <button className="btn">Sign in</button>
+          {action === "reset" && (
+            <label>
+              Recovery code
+              <input
+                required
+                name="code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+              />
+            </label>
+          )}
+          {action !== "recover" && (
+            <label>
+              {action === "reset"
+                ? "New password • 12 or more characters"
+                : "Password"}
+              <input
+                type="password"
+                name="password"
+                required
+                autoComplete={
+                  action === "reset" ? "new-password" : "current-password"
+                }
+              />
+            </label>
+          )}
+          {action === "login" && (
+            <details>
+              <summary>Use an authenticator code</summary>
+              <input
+                name="totp"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                aria-label="Authenticator code"
+              />
+            </details>
+          )}
+          <button className="btn" disabled={!interactive}>
+            {action === "login"
+              ? "Sign in"
+              : action === "recover"
+                ? "Send reset code"
+                : "Update password"}
+          </button>
+          <button
+            type="button"
+            className="icon"
+            onClick={() => {
+              mode(action === "login" ? "recover" : "login");
+              set("");
+            }}
+          >
+            {action === "login" ? "Forgot password?" : "Back to sign in"}
+          </button>
           <span role="alert">{msg}</span>
         </form>
       </main>
     );
-  if (!s)
+  if (!s || scope !== (overview ? "summary" : "full"))
     return (
       <div className="loading">
         {msg || "Loading control centre…"}
@@ -417,17 +540,19 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
     "Unused kit days": f.unused,
   };
   const payments = rows.flatMap((o) =>
-    o.payments.map((p) => ({
-      Order: o.id,
-      Customer: o.customer.name,
-      Transaction: p.reference,
-      Type: p.type,
-      Amount: money(p.amount),
-      Method: p.method,
-      Verified: p.verified,
-      Date: stamp(p.at),
-      Balance: money(balance(o).due),
-    })),
+    o.payments
+      .filter((p) => !date || dateKey(p.at) === date)
+      .map((p) => ({
+        Order: o.id,
+        Customer: o.customer.name,
+        Transaction: p.reference,
+        Type: p.type,
+        Amount: money(p.amount),
+        Method: p.method,
+        Verified: p.verified,
+        Date: stamp(p.at),
+        Balance: money(balance(o).due),
+      })),
   );
   const notices = (
     <div className="stack">
@@ -480,7 +605,7 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
     <div className={"centre " + (thin ? "thin " : "") + (dense ? "dense" : "")}>
       <aside className="rail">
         <img src="/escape-logo.webp" width="70" alt="Escape" />
-        {pages.map((p) => (
+        {(owner ? ["Owner", ...pages] : pages).map((p) => (
           <button
             key={p}
             className={p === page ? "chosen" : ""}
@@ -504,6 +629,29 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
             <Menu />
           </button>
           <b>ESCAPE CONTROL CENTRE</b>
+          <button className="icon" onClick={() => palette(!command)}>
+            Jump to · Ctrl K
+          </button>
+          {command && (
+            <div className="palette stack">
+              <input
+                autoFocus
+                placeholder="Find a workspace"
+                value={term}
+                onChange={(e) => find(e.target.value)}
+              />
+              <button className="icon" onClick={() => palette(false)}>
+                Close
+              </button>
+              {(owner ? ["Owner", ...pages] : pages)
+                .filter((p) => p.toLowerCase().includes(term.toLowerCase()))
+                .map((p) => (
+                  <button className="icon" key={p} onClick={() => go(p)}>
+                    {p}
+                  </button>
+                ))}
+            </div>
+          )}
           <div className="row">
             <button className="icon" onClick={() => go("Notifications")}>
               <Bell size={17} />
@@ -602,7 +750,146 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
                 applied.
               </div>
             )}
-            {page === "Overview" && (
+            {owner && page === "Owner" && (
+              <section className="stack">
+                <h3>Team access</h3>
+                <form
+                  className="row"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const info = values(e.currentTarget);
+                    if (
+                      !confirm(
+                        "Change staff permission to " +
+                          info.role +
+                          " for " +
+                          info.id +
+                          "?",
+                      )
+                    )
+                      return;
+                    try {
+                      await api("assign", info);
+                      set("Access updated");
+                    } catch (e) {
+                      set((e as Error).message);
+                    }
+                  }}
+                >
+                  <input required name="id" placeholder="Supabase user UUID" />
+                  <select name="role">
+                    {["support", "delivery", "finance", "admin", "revoked"].map(
+                      (role) => (
+                        <option key={role}>{role}</option>
+                      ),
+                    )}
+                  </select>
+                  <button className="btn">Update access</button>
+                </form>
+                <h3>System health</h3>
+                <p>
+                  Last 500 measurements on this server instance. Times in
+                  milliseconds except the unitless CLS score. Browser values are
+                  client-reported. Errors include rejected requests.
+                </p>
+                <button
+                  className="icon"
+                  onClick={() =>
+                    api("health")
+                      .then(report)
+                      .catch((e) => set(e.message))
+                  }
+                >
+                  Read metrics
+                </button>
+                {health.length > 0 && <Table rows={health} open={go} />}
+                <Metrics
+                  entries={{
+                    "Paid supplier costs": money(f.supplier),
+                    "Projected collections less recorded costs": money(
+                      f.revenue + f.outstanding - f.expenses,
+                    ),
+                    "Next delivery": clock(deliveries[0]),
+                    "Next collection": clock(returns[0], true),
+                  }}
+                />
+                <Table rows={s.audit.slice(0, 10)} open={go} />
+              </section>
+            )}
+            {["Inventory", "Overview", "Owner"].includes(page) && (
+              <details>
+                <summary>Availability diagnostics</summary>
+                <p>
+                  Orders {c.settings.opens} → {c.settings.closes} IST •
+                  Equipment {c.settings.earliest} → {c.settings.latestReturn} •
+                  Turnaround {c.settings.bufferMinutes} min
+                </p>
+                <p>
+                  {[
+                    c.settings.maintenance && "Maintenance",
+                    c.settings.paused && "Orders paused",
+                    !c.settings.deliveryEnabled && "Delivery disabled",
+                    !c.settings.policiesApproved &&
+                      "Policies awaiting approval",
+                    !c.areas.some((a) => a.enabled) &&
+                      "No enabled service areas",
+                    !c.inventory.length && "Inventory empty",
+                    !c.products.some((p) => p.approved) &&
+                      "No approved product",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+                <form
+                  className="row"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const v = values(e.currentTarget);
+                    try {
+                      const r = await api("diagnose", {
+                        product: v.product,
+                        days: +v.days,
+                      });
+                      explain(
+                        [
+                          r.reason,
+                          ...r.diagnostics,
+                          ...r.dates
+                            .filter((d: any) => d.times.length)
+                            .map(
+                              (d: any) =>
+                                d.date + " • " + d.times.length + " slots",
+                            ),
+                        ]
+                          .filter(Boolean)
+                          .join(" / "),
+                      );
+                    } catch (e) {
+                      explain((e as Error).message);
+                    }
+                  }}
+                >
+                  <select name="product" aria-label="Check product">
+                    {c.products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    name="days"
+                    min="1"
+                    max={c.settings.maxDays}
+                    aria-label="Check days"
+                    defaultValue="1"
+                  />
+                  <button className="btn">Check stock</button>
+                </form>
+                <p role="status">{diagnosis}</p>
+              </details>
+            )}
+            {(page === "Overview" || (page === "Owner" && owner)) && (
               <>
                 <div className="row">
                   {c.settings.paused ? (
@@ -730,6 +1017,9 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
             )}
             {page === "Orders" && (
               <div className="row">
+                <button className="icon" onClick={() => go("Rental Calendar")}>
+                  Calendar
+                </button>
                 <button className="btn ghost" onClick={() => view(!board)}>
                   {board ? "Table" : "Kanban"}
                 </button>
@@ -749,7 +1039,16 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
                 </form>
               </div>
             )}
-            {page === "Orders" && board ? (
+            {page === "Orders" && !board ? (
+              <OrderPage
+                key={JSON.stringify([query, status, date])}
+                query={query}
+                status={status}
+                date={date}
+                revision={s.revision}
+                open={go}
+              />
+            ) : page === "Orders" && board ? (
               <div className="kanban">
                 {Array.from(new Set(rows.map((o) => o.status))).map((t) => (
                   <section key={t}>
@@ -821,14 +1120,25 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
                 }))}
               />
             )}
-            {page === "Support Requests" &&
-              (s.requests.length ? (
-                s.requests.map((r) => (
-                  <RequestCard key={r.id + r.status} r={r} change={change} />
-                ))
-              ) : (
-                <p>No enquiries yet.</p>
-              ))}
+            {["Waitlist", "Custom Enquiries", "Support Requests"].includes(
+              page,
+            ) &&
+              (() => {
+                const selected = s.requests.filter((r) =>
+                  page === "Waitlist"
+                    ? r.topic === "Waitlist"
+                    : page === "Custom Enquiries"
+                      ? r.topic === "Game or accessory"
+                      : !["Waitlist", "Game or accessory"].includes(r.topic),
+                );
+                return selected.length ? (
+                  selected.map((r) => (
+                    <RequestCard key={r.id + r.status} r={r} change={change} />
+                  ))
+                ) : (
+                  <p>No requests in this queue. Refresh to check again.</p>
+                );
+              })()}
             {page === "Payments" && (
               <>
                 <Metrics
@@ -858,7 +1168,36 @@ export function Centre({ signedIn }: { signedIn: boolean }) {
                   }}
                 />
                 <h3>Transaction history</h3>
-                <Table open={go} rows={payments} />
+                <div className="row">
+                  <select
+                    aria-label="Payment method"
+                    value={method}
+                    onChange={(e) => setMethod(e.target.value)}
+                  >
+                    <option value="">All methods</option>
+                    {[...new Set(payments.map((p) => p.Method))].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Transaction type"
+                    value={paymentType}
+                    onChange={(e) => setType(e.target.value)}
+                  >
+                    <option value="">All transactions</option>
+                    {[...new Set(payments.map((p) => p.Type))].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </div>
+                <Table
+                  open={go}
+                  rows={payments.filter(
+                    (p) =>
+                      (!method || method === p.Method) &&
+                      (!paymentType || paymentType === p.Type),
+                  )}
+                />
               </>
             )}
             {page === "Expenses" && (

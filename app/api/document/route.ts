@@ -1,3 +1,4 @@
+import { traced } from "../../../rental/monitor";
 import { deliver } from "../../../rental/mail";
 import { NextRequest } from "next/server";
 import { db } from "../../../lib/db";
@@ -10,7 +11,9 @@ import { stamp, money, policyNames } from "../../../rental/catalog";
 import { PDFDocument, rgb } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { readFile } from "node:fs/promises";
-export async function POST(req: NextRequest) {
+async function handle(req: NextRequest) {
+  if (Number(req.headers.get("content-length")) > 4096)
+    return Response.json({ error: "Request too large." }, { status: 413 });
   if (!allowedOrigin(req, true)) return new Response(null, { status: 403 });
   const ip =
     req.headers.get("x-vercel-forwarded-for") ||
@@ -22,7 +25,7 @@ export async function POST(req: NextRequest) {
   });
   if (limit.data !== true) return new Response(null, { status: 429 });
   const body = await req.json().catch(() => ({})),
-    s = await readState();
+    s = await readState("track", String(body.id).slice(0, 80));
   const o = body.token
     ? s.orders.find((x) => x.id === body.id)
     : (await admin())
@@ -159,3 +162,5 @@ export async function POST(req: NextRequest) {
     },
   });
 }
+
+export const POST = traced("document", handle);

@@ -71,13 +71,13 @@ export const launchSlides = [
     "/rent",
   ],
   [
-    "NEW YEAR. NEW ESCAPE.",
+    "NEW YEAR. NEW GAME.",
     "28 December – 5 January",
     "Reserve Your Console",
     "/rent",
   ],
   [
-    "YOU BOOK. WE DELIVER.",
+    "NO DELIVERY FEES. NO HIDDEN SURPRISES.",
     "Free doorstep delivery and collection in eligible areas.",
     "Check Your Area",
     "/#area",
@@ -89,14 +89,14 @@ export const launchSlides = [
     "/rent",
   ],
   [
-    "SEVEN DAYS. UNLIMITED POSSIBILITIES.",
+    "7 DAYS OF NEXT-GEN GAMING",
     "{week} for a week · {average} per day",
     "Explore Weekly Plan",
     "/rent?days=7",
   ],
   [
-    "UPGRADE YOUR EXPERIENCE.",
-    "Extra controllers and games on enquiry.",
+    "UPGRADE YOUR SETUP",
+    "Extra controller ₹250/day subject to approval. Monitors and games on enquiry.",
     "Explore Add-ons",
     "/addons",
   ],
@@ -106,8 +106,10 @@ export const launchSlides = [
   copy,
   cta,
   url,
-  image: "/promo" + (i + 1) + ".webp",
-  mobile: "/promo" + (i + 1) + "-sm.webp",
+  image:
+    ([1, 2, 4, 5].includes(i) ? "/campaign" : "/promo") + (i + 1) + ".webp",
+  mobile:
+    ([1, 2, 4, 5].includes(i) ? "/campaign" : "/promo") + (i + 1) + "-sm.webp",
   position: i + 1,
   from: "2026-01-01",
   until: "2027-01-05",
@@ -115,9 +117,9 @@ export const launchSlides = [
   rightsVerified: false,
 }));
 export const website = {
-  headline: "DON'T BUY IT. RENT IT. GAME ON.",
+  headline: "YOUR NEXT GAMING UPGRADE. DELIVERED.",
   intro:
-    "Experience next-generation gaming from the comfort of your home. Rent a PS5 with flexible packages and free doorstep delivery.",
+    "Free delivery and collection in eligible Pune areas. Each rental day gives you a full 24 hours.",
   hero: "/rentals.webp",
   mobileHero: "/rentals-sm.webp",
   instagram: "itz._gg_",
@@ -241,8 +243,15 @@ export const supportTopics = [
   "Reschedule",
   "Cancellation",
 ];
-export const api = async (action: string, data: object = {}) => {
+export const api = async (
+  action: string,
+  data: object = {},
+  signal?: AbortSignal,
+) => {
   const res = await fetch("/api/rentals", {
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(20000)])
+      : AbortSignal.timeout(20000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...data, action }),

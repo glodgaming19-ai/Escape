@@ -41,6 +41,9 @@ const customer = z.object({
 });
 const booking = selection.extend({
   customer,
+  monitor: z.boolean().default(false),
+  gamesRequested: z.string().trim().max(300).default(""),
+  requestKey: z.string().uuid().optional(),
   start: z.number().int().positive(),
   adult: z.literal(true),
   accepted: z.literal(true),
@@ -48,6 +51,8 @@ const booking = selection.extend({
   expected: paise,
 });
 export type Order = Price & {
+  requestHash?: string;
+  fingerprint?: string;
   id: string;
   created: number;
   secret: string;
@@ -136,7 +141,7 @@ function move(o: Order, status: string, at: number) {
   o.status = status;
   history(o, status, at);
 }
-export function expire(s: State, now: number) {
+export function expire(s: Pick<State, "orders">, now: number) {
   for (const o of s.orders)
     if (
       o.expires &&
@@ -165,7 +170,7 @@ function gate(c: Config, now: number) {
   const s = c.settings;
   check(
     !s.maintenance && !s.paused && s.deliveryEnabled && s.policiesApproved,
-    "Reservations are paused. Join the waitlist for updates.",
+    "Reservations are paused. Contact Escape for reopening information.",
   );
   check(active(s.opens, s.closes, now), "Outside the order acceptance period.");
 }
@@ -305,32 +310,151 @@ export function calendar(s: State, data: unknown, now: number) {
   const input = selection.parse(data),
     quote = price(s, input, now),
     cfg = s.config.settings;
-  const dates: { date: string; times: number[]; reserved: boolean }[] = [];
-  for (let d = ist(cfg.earliest); d < ist(cfg.latestReturn); d += day) {
+  const dates = [];
+  const extras: Record<number, Record<string, number>> = {};
+  const stock = shop(s.config, now).addons;
+  const kit = split(s.config.products.find((p) => p.id === input.product)!.kit);
+  const reasons = new Set<string>();
+  const handovers = [...new Set(split(cfg.handoverTimes))].filter((t) =>
+    split(cfg.collectionTimes).includes(t),
+  );
+  if (!handovers.length)
+    reasons.add("Delivery and collection schedules have no matching times.");
+  for (let d = ist(cfg.earliest); d <= ist(cfg.latestReturn); d += day) {
     const date = dateKey(d),
       times: number[] = [];
     let reserved = false;
-    for (const t of new Set(split(cfg.handoverTimes))) {
-      const start = ist(date, t),
-        end = start + day * input.days;
-      if (start <= now || !validTime(s.config, start)) continue;
-      if (allocate(s, quote.kinds, start, end, now)) times.push(start);
-      else if (
-        s.orders.some(
-          (o) => occupied(o) && o.start < end && o.blockedUntil > start,
-        )
-      )
-        reserved = true;
-    }
-    dates.push({ date, times, reserved: reserved && !times.length });
+    const outside =
+      d + input.days * day > ist(cfg.latestReturn) || d + day <= now;
+    if (!outside)
+      for (const t of handovers) {
+        const start = ist(date, t),
+          end = start + day * input.days;
+        if (start <= now) continue;
+        const assigned = allocate(s, quote.kinds, start, end, now);
+        if (assigned) {
+          times.push(start);
+          extras[start] = {};
+          for (const a of stock) {
+            let count = 0;
+
+            while (
+              count < a.quantity &&
+              allocate(
+                s,
+                [...kit, ...Array(count + 1).fill(a.kind)],
+                start,
+                end,
+                now,
+              )
+            )
+              count++;
+            extras[start][a.id] = count;
+          }
+        } else if (
+          allocate({ ...s, orders: [] }, quote.kinds, start, end, now)
+        ) {
+          reserved = true;
+          reasons.add(
+            "Existing reservations or overdue equipment block this slot.",
+          );
+        } else {
+          for (const kind of new Set(quote.kinds)) {
+            const units = s.config.inventory.filter((u) => u.kind === kind);
+            const ready = units.filter(
+              (u) => u.authorised && u.state === "Ready",
+            );
+            const needed = quote.kinds.filter((k) => k === kind).length;
+            if (units.length < needed) reasons.add(kind + " • missing units");
+            else if (ready.length < needed)
+              reasons.add(kind + " • authorisation or maintenance");
+            else if (
+              ready.filter((u) =>
+                permitted(s.config, u, start, end + cfg.bufferMinutes * 60000),
+              ).length < needed
+            ) {
+              const through = end + cfg.bufferMinutes * 60000;
+              for (const unit of ready) {
+                if (
+                  unit.blockStart &&
+                  ist(unit.blockStart) < through &&
+                  ist(unit.blockEnd) + day > start
+                )
+                  reasons.add(kind + " • blocked for maintenance");
+                if (!unit.supplier) continue;
+                const source = s.config.suppliers.find(
+                  (v) => v.id === unit.supplier,
+                );
+                if (!source?.permission)
+                  reasons.add(kind + " • supplier permission missing");
+                else if (ist(source.from) > start)
+                  reasons.add(kind + " • supplier window starts later");
+                else if (
+                  Math.min(
+                    ist(source.until) + day,
+                    Date.parse(source.deadline),
+                  ) < through
+                )
+                  reasons.add(
+                    kind + " • supplier deadline before return plus inspection",
+                  );
+              }
+            }
+          }
+        }
+      }
+    dates.push({ date, times, reserved: reserved && !times.length, outside });
   }
   const { kinds, ...safe } = quote;
-  return { dates, quote: safe };
+  const any = dates.some((d) => d.times.length);
+  const possible = dates.some(
+    (d) => !d.outside && handovers.some((t) => ist(d.date, t) > now),
+  );
+  const reason = any
+    ? ""
+    : !handovers.length
+      ? "No matching delivery and collection times are configured."
+      : !possible
+        ? "This duration no longer fits the rental window. Choose a shorter plan or contact Escape."
+        : dates.some((d) => d.reserved)
+          ? "The remaining complete kits are reserved for these dates."
+          : "No authorised kit covers the full rental and inspection period.";
+  return {
+    dates,
+    quote: safe,
+    extras,
+    reason,
+    diagnostics: [...reasons],
+    waitlist:
+      possible &&
+      !any &&
+      s.revision >= 0 &&
+      !cfg.paused &&
+      !cfg.maintenance &&
+      cfg.deliveryEnabled &&
+      cfg.policiesApproved &&
+      active(cfg.opens, cfg.closes, now),
+  };
 }
+
+export function replay(s: State, data: unknown) {
+  const input = booking.parse(data);
+  if (!input.requestKey) return;
+  const order = s.orders.find((o) => o.requestHash === hash(input.requestKey!));
+  if (!order) return;
+  check(
+    order.fingerprint === hash(JSON.stringify(input)),
+    "This submission changed. Review your order again.",
+  );
+  return { id: order.id, token: hash("rental:" + input.requestKey) };
+}
+
 export function createOrder(s: State, data: unknown, now: number) {
   const input = booking.parse(data),
     { customer: c, start } = input,
     cfg = s.config.settings;
+  const previous = replay(s, input);
+  if (previous) return previous;
   gate(s.config, now);
   check(
     input.version === s.config.version,
@@ -361,8 +485,14 @@ export function createOrder(s: State, data: unknown, now: number) {
     !same.some((o) => o.start < end && o.end > start),
     "You already have a request for these dates.",
   );
-  const token = random(),
+  const token = input.requestKey
+      ? hash("rental:" + input.requestKey)
+      : random(),
     o: Order = {
+      ...(input.requestKey && {
+        requestHash: hash(input.requestKey),
+        fingerprint: hash(JSON.stringify(input)),
+      }),
       ...q,
       id: ref(now),
       created: now,
@@ -396,6 +526,13 @@ export function createOrder(s: State, data: unknown, now: number) {
     };
   history(o, o.status, now);
   s.orders.unshift(o);
+  for (const details of [
+    input.monitor ? "Gaming monitor" : "",
+    input.gamesRequested && "Games • " + input.gamesRequested,
+  ]) {
+    if (details)
+      enquiry(s, { id: o.id, token, topic: "Game or accessory", details }, now);
+  }
   return { id: o.id, token };
 }
 export function privateOrder(s: State, d: { id?: string; token?: string }) {
@@ -408,6 +545,8 @@ export function privateOrder(s: State, d: { id?: string; token?: string }) {
 export function tracking(s: State, o: Order) {
   const {
     secret,
+    requestHash,
+    fingerprint,
     customer,
     verified,
     flagged,
@@ -474,9 +613,33 @@ export function enquiry(s: State, data: unknown, now: number) {
       email: z.string().email().max(200).optional(),
       id: key.optional(),
       token: key.optional(),
-      days: z.number().int().min(1).max(6).optional(),
+      days: z.number().int().min(1).max(7).optional(),
     })
     .parse(data);
+  if (q.topic === "Waitlist") {
+    const w = z
+      .object({
+        product: key,
+        days: z.number().int().min(1).max(7),
+        desired: z.string().date(),
+      })
+      .parse(data);
+    const result = calendar(s, w, now);
+    check(
+      result.waitlist &&
+        result.dates.some(
+          (d) =>
+            d.date === w.desired &&
+            !d.outside &&
+            split(s.config.settings.handoverTimes).some(
+              (t) => ist(d.date, t) > now,
+            ),
+        ),
+      "Choose a valid unavailable rental period or check live dates.",
+    );
+    q.details =
+      w.product + " • " + w.desired + " • " + w.days + " days • " + q.details;
+  }
   const o = q.id ? privateOrder(s, q) : null;
   check(
     o || (q.name && q.email && supportTopics.indexOf(q.topic) < 4),

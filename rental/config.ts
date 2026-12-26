@@ -266,6 +266,29 @@ export function shop(c: Config, now: number): Shop {
           active(v.from, v.until, now) &&
           (v.id !== "4" || v.rightsVerified),
       )
+      .map((v) => {
+        const updated = launchSlides.find((x) => x.id === v.id);
+        const old = [
+          "",
+          "",
+          "NEW YEAR. NEW ESCAPE.",
+          "YOU BOOK. WE DELIVER.",
+          "",
+          "SEVEN DAYS. UNLIMITED POSSIBILITIES.",
+          "UPGRADE YOUR EXPERIENCE.",
+        ];
+        return updated &&
+          v.title === old[Number(v.id)] &&
+          v.image === "/promo" + v.id + ".webp"
+          ? {
+              ...v,
+              title: updated.title,
+              copy: updated.copy,
+              image: updated.image,
+              mobile: updated.mobile,
+            }
+          : v;
+      })
       .sort((a, b) => a.position - b.position),
     addons: c.addons
       .filter(

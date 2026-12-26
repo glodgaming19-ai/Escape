@@ -6,7 +6,10 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start",
-    "test": "node --import tsx --test tests/*.test.mjs tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.mjs tests/*.test.ts",
+    "lint": "eslint app rental lib/admin.ts lib/db.ts lib/local-data.ts components/arena-audio.tsx",
+    "typecheck": "tsc --noEmit",
+    "test:browser": "node tests/rental-browser.cjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
@@ -34,6 +37,9 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/web-push": "^3.6.4",
+    "@typescript-eslint/parser": "^8.77.0",
+    "eslint": "^10.17.0",
+    "playwright-core": "^1.65.1",
     "tsx": "^4.23.16",
     "typescript": "^5.8.3"
   }

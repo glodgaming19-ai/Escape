@@ -1,0 +1,266 @@
+const { chromium } = require("playwright-core"),
+  assert = require("node:assert/strict"),
+  fs = require("fs"),
+  crypto = require("crypto");
+const { spawn } = require("node:child_process");
+const { join } = require("node:path");
+const { tmpdir } = require("node:os");
+const folder = fs.mkdtempSync(join(tmpdir(), "escape-browser-"));
+const base = "http://127.0.0.1:3398";
+const password = crypto.randomUUID(),
+  email = "admin@escape.test";
+const server = spawn(
+  process.execPath,
+  ["node_modules/next/dist/bin/next", "dev", "-H", "127.0.0.1", "-p", "3398"],
+  {
+    env: {
+      ...process.env,
+      NODE_ENV: "development",
+      SITE_URL: base,
+      ESCAPE_LOCAL_DATA_DIR: join(folder, "db"),
+      ESCAPE_DEV_PASSWORD: password,
+      SUPABASE_URL: "",
+      SUPABASE_SERVICE_ROLE_KEY: "",
+      RESEND_API_KEY: "",
+      NEXT_TELEMETRY_DISABLED: "1",
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  },
+);
+let exited = false;
+server.on("exit", () => (exited = true));
+async function ready() {
+  for (let tries = 0; tries < 80; tries++) {
+    if (exited) throw Error("Isolated test server could not start");
+    try {
+      if ((await fetch(base + "/admin/login")).ok && !exited) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw Error("Test server timed out");
+}
+(async () => {
+  await ready();
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN || "/usr/bin/chromium",
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 930 },
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(45000);
+  const issues = [];
+  page.on("pageerror", (e) => issues.push(e.message));
+  try {
+    await page.goto(base + "/admin", {
+      timeout: 60000,
+      waitUntil: "networkidle",
+    });
+    await page.locator(".login button.btn:enabled").waitFor();
+    await page.getByLabel("Staff email").fill(email);
+    await page.getByLabel("Password").fill(password);
+    const login = page.waitForResponse(
+      (r) => r.url().endsWith("/api/admin") && r.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Sign in" }).click();
+    const loginResponse = await login;
+    assert.equal(loginResponse.status(), 200);
+    await page
+      .getByText("ESCAPE CONTROL CENTRE", { exact: true })
+      .waitFor({ timeout: 45000 });
+    console.log("Admin login and redirect passed");
+    const api = async (data) => {
+      const r = await page.request.post(base + "/api/rentals", {
+        headers: { Origin: base },
+        data,
+      });
+      const v = await r.json();
+      if (!r.ok()) throw Error(v.error);
+      return v;
+    };
+    const s = await api({ action: "admin" }),
+      cfg = s.config;
+    const date = (days) =>
+      new Date(Date.now() + 19800000 + days * 86400000)
+        .toISOString()
+        .slice(0, 10);
+    Object.assign(cfg.settings, {
+      opens: date(-1),
+      closes: date(7),
+      earliest: date(2),
+      latestReturn: date(11),
+      paused: false,
+      policiesApproved: true,
+      deliveryEnabled: true,
+    });
+    cfg.areas = [
+      { pin: "411001", locality: "Sample", distanceKm: 5, enabled: true },
+    ];
+    cfg.inventory = ["PS5", "GAME", "CONTROLLER", "CONTROLLER"].map(
+      (kind, i) => ({
+        kind,
+        id: "unit" + i,
+        supplier: "",
+        authorised: true,
+        condition: "",
+        state: "Ready",
+        blockStart: "",
+        blockEnd: "",
+      }),
+    );
+    Object.assign(cfg.addons[0], {
+      enabled: true,
+      approved: true,
+      cost: 10000,
+    });
+    await api({
+      action: "change",
+      op: "configure",
+      value: cfg,
+      revision: s.revision,
+    });
+    await page.reload();
+    await page.getByText("ESCAPE CONTROL CENTRE", { exact: true }).waitFor();
+    await page.screenshot({ path: folder + "/admin.png" });
+    await page.goto(base + "/");
+    await page.locator(".hero h1").waitFor();
+    await page.waitForFunction(() =>
+      document
+        .querySelector(".clock")
+        ?.innerText.toLowerCase()
+        .includes("close"),
+    );
+    assert.equal(await page.locator(".plans,.calendar").count(), 0);
+    await page.screenshot({ path: folder + "/home.png" });
+    await page.goto(base + "/rent");
+    await page
+      .getByText("Slots available for 3 days", { exact: true })
+      .waitFor();
+    const next = async () => page.locator(".summary .btn").click();
+    await next();
+    await page.getByRole("button", { name: /3 days/ }).click();
+    await page.screenshot({ path: folder + "/plans.png" });
+    await next();
+    await page.locator('button[title^="' + date(2) + '"]').click();
+    await page.getByRole("button", { name: /10:00 am/i }).click();
+    await page.screenshot({ path: folder + "/schedule.png" });
+    await next();
+    await page.getByLabel(/Extra DualSense/).selectOption("1");
+    await page.getByText("Request monitor", { exact: true }).click();
+    await page.getByPlaceholder("Preferred titles").fill("Sports");
+    await next();
+    await page.getByLabel("Locality").fill("Sample");
+    await page.getByLabel("PIN code").fill("411001");
+    await page.getByText("Check eligibility", { exact: true }).click();
+    for (const [key, v] of [
+      ["Full name", "Sample Renter"],
+      ["Mobile number", "9876543210"],
+      ["Email", "sample@example.test"],
+      ["Delivery address", "Sample address"],
+    ])
+      await page.getByLabel(key).fill(v);
+    await page.getByText("Review order", { exact: true }).click();
+    await page.getByText("Continue to payment", { exact: true }).click();
+    for (const checkbox of await page.getByRole("checkbox").all())
+      await checkbox.check();
+    await page.getByText("Submit rental request", { exact: true }).click();
+    await page.getByText("Rental request received", { exact: true }).waitFor();
+    const state = await api({ action: "admin" });
+    assert.equal(state.orders[0].extras, 75000);
+    assert.equal(
+      state.requests.filter((t) => t.order === state.orders[0].id).length,
+      2,
+    );
+    await page.getByText(/Track Order ↗/).click();
+    await page.getByText("Order timeline", { exact: true }).waitFor();
+    const data = await api({
+      action: "orders",
+      query: "Sample",
+      status: "",
+      date: "",
+      offset: 0,
+    });
+    assert.equal(data.count, 1);
+    const order = state.orders[0];
+    const change = async (op, value) =>
+      api({
+        action: "change",
+        id: order.id,
+        revision: (await api({ action: "admin" })).revision,
+        op,
+        value,
+      });
+    await change("verify", "phone");
+    await change("transition", { status: "Approved" });
+    const payment = {
+      type: "Rental",
+      amount: 354900,
+      method: "Cash",
+      reference: "SAMPLE-42",
+      evidence: "sample",
+      verified: true,
+    };
+    await change("payment", payment);
+    const duplicate = await change("payment", payment);
+    assert.ok(duplicate.replayed);
+    assert.equal((await api({ action: "admin" })).orders[0].payments.length, 1);
+    await page.goto(base + "/admin#Orders");
+    await page
+      .getByRole("button", { name: order.id, exact: true })
+      .first()
+      .click();
+    await page.getByText("Order details", { exact: true }).first().waitFor();
+    console.log(
+      "Admin search, order details, verified manual payment, duplicate replay passed",
+    );
+    console.log(
+      "Full rental, two linked enquiries, 3 day controller, manual review, tracking passed",
+    );
+    for (const width of [320, 390, 768, 1366]) {
+      await page.setViewportSize({ width, height: 850 });
+      for (const path of [
+        "/",
+        "/rentals",
+        "/offers",
+        "/guide",
+        "/track",
+        "/contact",
+        "/rent",
+        "/admin",
+      ]) {
+        await page.goto(base + path);
+        await page.locator(path === "/admin" ? ".desk" : "main").waitFor();
+        if (path === "/rent") await page.locator("#stepHeading").waitFor();
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth,
+        );
+        assert.equal(overflow, 0, path + " at " + width);
+        if (width === 390 && path === "/rent") {
+          await page
+            .getByText("Slots available for 3 days", { exact: true })
+            .waitFor();
+          await page.locator(".mobileTotal button").click();
+          await page.screenshot({ path: folder + "/mobile-plan.png" });
+        }
+        if (width === 390 && path === "/")
+          await page.waitForFunction(() =>
+            document
+              .querySelector(".clock")
+              ?.innerText.toLowerCase()
+              .includes("close"),
+          );
+        if (width === 390 && path === "/")
+          await page.screenshot({ path: folder + "/mobile-home.png" });
+      }
+      console.log("Layout checks", width);
+    }
+    assert.deepEqual(issues, []);
+  } finally {
+    await browser.close();
+  }
+})()
+  .catch((e) => {
+    console.error(e.message.slice(0, 600));
+    process.exitCode = 1;
+  })
+  .finally(() => server.kill("SIGTERM"));

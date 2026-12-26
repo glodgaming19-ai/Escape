@@ -1,17 +1,65 @@
+import { traced } from "../../../rental/monitor";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { authClient, sessionCookie } from "../../../lib/admin";
+import { roleOf, authClient, sessionCookie } from "../../../lib/admin";
 import { db, localMode } from "../../../lib/db";
 import { localSignIn } from "../../../lib/local-data";
 import { allowedOrigin } from "../../../lib/request-origin";
 const out = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400) => out({ error }, status);
-export async function POST(req: NextRequest) {
+async function handle(req: NextRequest) {
+  if (Number(req.headers.get("content-length")) > 4096)
+    return Response.json({ error: "Request too large." }, { status: 413 });
   if (!allowedOrigin(req, true)) return fail("Invalid origin.", 403);
   const body = await req.json().catch(() => null),
     client = db();
+  if (body?.action === "recover" || body?.action === "reset") {
+    if (localMode())
+      return fail("Recovery is available on the hosted staff site.");
+    const ip =
+      req.headers.get("x-vercel-forwarded-for") ||
+      req.headers.get("x-real-ip") ||
+      "local";
+    const limit = await client.rpc("consume_limit", {
+      p_key: createHash("sha256")
+        .update("recovery:" + ip)
+        .digest("hex"),
+      p_max: 5,
+    });
+    if (limit.data !== true)
+      return fail("Please wait before trying again.", 429);
+    const email = z.string().email().max(254).safeParse(body.email);
+    if (!email.success) return fail("Check the email address.");
+    const auth = authClient();
+    if (body.action === "recover") {
+      await auth.auth.resetPasswordForEmail(email.data);
+      return out({ ok: true });
+    }
+    if (
+      !z.string().min(12).max(128).safeParse(body.password).success ||
+      !z
+        .string()
+        .regex(/^\d{6,10}$/)
+        .safeParse(body.code).success
+    )
+      return fail(
+        "Enter the recovery code and at least 12 password characters.",
+      );
+    const verified = await auth.auth.verifyOtp({
+      email: email.data,
+      token: body.code,
+      type: "recovery",
+    });
+    if (!verified.data.user || !(await roleOf(verified.data.user.id)))
+      return fail("Invalid or expired recovery code.");
+    const changed = await auth.auth.updateUser({ password: body.password });
+    await auth.auth.signOut();
+    return changed.error
+      ? fail("Unable to update this password. Contact the owner.")
+      : out({ ok: true });
+  }
   if (body?.action === "login") {
     const input = z
       .object({
@@ -33,17 +81,26 @@ export async function POST(req: NextRequest) {
     if (localMode()) {
       session = await localSignIn(input.data.email, input.data.password);
     } else {
-      const { data, error } = await authClient().auth.signInWithPassword(
-        input.data,
-      );
+      const auth = authClient();
+      const { data, error } = await auth.auth.signInWithPassword(input.data);
       if (!error && data.session && data.user) {
-        const { data: profile } = await client
-          .from("profiles")
-          .select("id")
-          .eq("id", data.user.id)
-          .eq("role", "admin")
-          .maybeSingle();
-        if (profile) session = data.session;
+        if (data.user.email_confirmed_at && (await roleOf(data.user.id))) {
+          const factor = data.user.factors?.find(
+            (f) => f.status === "verified",
+          );
+          if (factor) {
+            if (
+              factor.factor_type !== "totp" ||
+              !/^\d{6}$/.test(body.totp || "")
+            )
+              return fail("Enter your authenticator code.", 401);
+            const elevated = await auth.auth.mfa.challengeAndVerify({
+              factorId: factor.id,
+              code: body.totp,
+            });
+            if (elevated.data) session = elevated.data;
+          } else session = data.session;
+        }
       }
     }
     if (!session) return fail("Invalid admin credentials.", 401);
@@ -60,7 +117,12 @@ export async function POST(req: NextRequest) {
   if (body?.action === "logout") {
     const response = out({ ok: true });
     response.cookies.delete(sessionCookie);
+    const token = req.cookies.get(sessionCookie)?.value;
+    if (token && !localMode())
+      await client.auth.admin.signOut(token, "local").catch(() => {});
     return response;
   }
   return fail("Unknown request.", 404);
 }
+
+export const POST = traced("admin", handle);
