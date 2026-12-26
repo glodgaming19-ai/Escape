@@ -9,8 +9,18 @@ let stage = "preview connection";
 try {
   const probe = await fetch(base, { headers, redirect: "manual", signal: AbortSignal.timeout(20000) });
   stage = "preview HTTP " + probe.status;
-  if ([401, 403].includes(probe.status) || probe.headers.get("location")?.includes("vercel.com/login"))
-    stage += " (access restricted)";
+  const location = probe.headers.get("location");
+  if (location) {
+    const target = new URL(location, base);
+    // Classify without disclosing signed return URLs, tokens or query strings.
+    if (["vercel.com", "www.vercel.com"].includes(target.hostname)) {
+      stage += /^\/(sso-api|login|sso)(\/|$)/.test(target.pathname)
+        ? " (Vercel authentication redirect)"
+        : " (Vercel dashboard redirect)";
+    } else if (target.origin === base) stage += " (same-site redirect)";
+    else if (target.hostname === "www.glodcore.in") stage += " (production redirect)";
+    else stage += " (other external redirect)";
+  } else if ([401, 403].includes(probe.status)) stage += " (access restricted)";
   if (!probe.ok) throw Error();
   await probe.body?.cancel();
   await checkRoutes(new URL(base), headers, path => { stage = "route " + path; });
