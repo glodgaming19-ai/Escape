@@ -4,6 +4,7 @@ import { admin } from "../../../lib/admin";
 import { productionSite } from "../../../lib/site";
 import {
   armed,
+  activationReport,
   diagnostic,
   startDiagnostic,
   confirmDiagnostic,
@@ -63,6 +64,22 @@ export default async function Page({
   const user = await owner();
   const row = await diagnostic().catch(() => undefined);
   const review = (await searchParams).review;
+  const report = activationReport(user.role);
+  const checks = {
+    ...report.checks,
+    "Single-use database check":
+      row === undefined
+        ? "Database read failed. Stop."
+        : row
+          ? "Already claimed. Never reset or pay twice."
+          : null,
+    "Review hold": review
+      ? "Check existing activity in FamGateway before proceeding."
+      : null,
+  };
+  const failures = Object.entries(checks).filter(
+    ([, reason]) => reason !== null,
+  );
   return (
     <main
       className="panel stack"
@@ -70,13 +87,49 @@ export default async function Page({
     >
       <h1>Owner payment check · ₹1.00</h1>
       <p>One real UPI payment. No rental, reservation or rental receipt.</p>
+      <section className="stack" style={{ overflowWrap: "anywhere" }}>
+        <h2>Creation checks</h2>
+        <p>
+          Server UTC {report.serverUTC}
+          <br />
+          Deployment cutoff UTC {report.expiresUTC ?? "unavailable"}
+        </p>
+        {failures.length > 0 && (
+          <ul role="alert">
+            {failures.map(([key, reason]) => (
+              <li key={key}>
+                <strong>{key}</strong> — {reason}
+              </li>
+            ))}
+          </ul>
+        )}
+        <details>
+          <summary>Passed checks</summary>
+          <ul>
+            {Object.entries(checks)
+              .filter(([, reason]) => reason === null)
+              .map(([key]) => (
+                <li key={key}>
+                  {key}
+                  {key === "Single-use database check"
+                    ? " — no prior attempt"
+                    : ""}
+                </li>
+              ))}
+          </ul>
+        </details>
+        <small>
+          Checks key presence and UPI format only. No payment request is sent by
+          loading this page.
+        </small>
+      </section>
       {review && (
         <p role="alert">Check FamGateway before continuing. Never pay twice.</p>
       )}
       {row === undefined ? (
         <p>Diagnostic storage unavailable. Stop here.</p>
       ) : !row ? (
-        armed(user.role) && !review ? (
+        report.allowed && !review ? (
           <form action={create} className="stack">
             <label>
               <input

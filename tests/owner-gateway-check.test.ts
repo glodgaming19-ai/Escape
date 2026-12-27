@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import {
   armed,
+  activationReport,
   startDiagnostic,
   receiveDiagnostic,
 } from "../lib/owner-gateway-check";
@@ -159,21 +160,67 @@ test("one ₹1 POST, no rental writes, independent verification and replay prote
 
 test("deployment SQL passes only before use and rollback preserves every claim", async () => {
   const pg = new PGlite();
-  const sql = (name: string) => readFileSync("docs/owner-gateway-" + name + ".sql", "utf8");
+  const sql = (name: string) =>
+    readFileSync("docs/owner-gateway-" + name + ".sql", "utf8");
   try {
-    await pg.exec("create role anon; create role authenticated; create role service_role bypassrls;");
+    await pg.exec(
+      "create role anon; create role authenticated; create role service_role bypassrls;",
+    );
     await pg.exec(sql("check"));
-    const result = async () => (await pg.query<{result:string}>(sql("verify"))).rows[0].result;
+    const result = async () =>
+      (await pg.query<{ result: string }>(sql("verify"))).rows[0].result;
     assert.equal(await result(), "PASS");
     await pg.exec("grant select on owner_gateway_check to anon");
     assert.equal(await result(), "STOP");
     await pg.exec(sql("rollback"));
     await pg.exec(sql("check"));
-    await pg.exec("insert into owner_gateway_check(requested_by) values(gen_random_uuid())");
+    await pg.exec(
+      "insert into owner_gateway_check(requested_by) values(gen_random_uuid())",
+    );
     assert.equal(await result(), "STOP");
     await assert.rejects(pg.exec(sql("rollback")), /already claimed/);
-    assert.equal((await pg.query("select singleton from owner_gateway_check")).rows.length, 1);
+    assert.equal(
+      (await pg.query("select singleton from owner_gateway_check")).rows.length,
+      1,
+    );
   } finally {
     await pg.close();
+  }
+});
+
+test("Owner checks distinguish deployed configuration failures without revealing merchant data", () => {
+  const time = Date.parse("2026-12-27T14:11:00Z");
+  const current = {
+    ...env,
+    FAMGATEWAY_DIAGNOSTIC_UNTIL: "2026-12-27T14:35:26Z",
+  };
+  const cases = [
+    ["FAMGATEWAY_DIAGNOSTIC_UNTIL", "2026-12-27T14:02:14Z", "Expired"],
+    ["FAMGATEWAY_DIAGNOSTIC_UNTIL", "invalid", "Invalid"],
+    ["FAMGATEWAY_DIAGNOSTIC_UNTIL", "2026-12-27T15:11:01Z", "one hour"],
+    ["SITE_URL", "https://escape.glodcore.in", "Wrong origin"],
+    ["SITE_URL", "https://private:secret@example.test", "bare HTTPS"],
+    ["FAMGATEWAY_API_KEY", "  ", "Missing"],
+    ["ESCAPE_UPI_ID", "private-value", "Invalid"],
+    ["RENTAL_BOOKINGS_ENABLED", "false\n", "whitespace"],
+    ["RENTAL_FAMGATEWAY_ENABLED", "", "Missing"],
+    ["RENTAL_BOOKINGS_ENABLED", "staff", "exactly false"],
+    ["FAMGATEWAY_LIVE_ENABLED", "false", "not true"],
+  ];
+  const clean = activationReport("owner", current, time);
+  assert.equal(clean.allowed, true);
+  assert.equal(clean.expiresUTC, "2026-12-27T14:35:26.000Z");
+  for (const [key, value, reason] of cases) {
+    const config = { ...current, [key]: value };
+    const report = activationReport("owner", config, time);
+    assert.equal(armed("owner", config, time), false);
+    const failures = Object.entries(report.checks).filter(([, r]) => r);
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0][0], key);
+    assert.ok(failures[0][1]?.includes(reason));
+    assert.doesNotMatch(
+      JSON.stringify(report),
+      /private|secret|fixture|merchant@fam|escape\.glodcore/,
+    );
   }
 });

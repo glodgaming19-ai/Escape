@@ -33,7 +33,7 @@ const check = await fetch("https://www.glodcore.in/admin/gateway-check", {
 });
 const html = await check.text();
 if (!(check.status === 404 || (check.status === 200 && html.includes("NEXT_HTTP_ERROR_FALLBACK;404"))) ||
-    /Create one live|Open FamGateway|Gateway order |pay\.php\?order_id=/i.test(html)) {
+    /Creation checks|Deployment cutoff UTC|Create one live|Open FamGateway|Gateway order |pay\.php\?order_id=/i.test(html)) {
   throw Error("Owner diagnostic denial could not be confirmed");
 }
 console.log("::notice::Owner diagnostic denied signed out, no checkout or order. Route metadata present " +
