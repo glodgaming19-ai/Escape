@@ -1,3 +1,4 @@
+import { checkRecovery } from "./recovery-browser.mjs";
 import { chromium } from "playwright-core";
 import { checkRoutes } from "./rental-health.mjs";
 
@@ -64,6 +65,12 @@ async function inspect() {
         await page.evaluate(() => document.fonts.ready.then(() => null));
         if (failed || await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
           throw Error("Client exception or layout overflow");
+      }
+      if (publicSite) {
+        stage = "Recovery links and expired link width " + width;
+        await checkRecovery(page, base);
+        if (failed) throw Error();
+        console.log("::notice::Production staff recovery forms and URL cleanup passed at width " + width);
       }
       await page.close();
     }

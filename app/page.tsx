@@ -1,3 +1,4 @@
+import { RecoveryRedirect } from "../rental/recovery";
 import { siteOrigin } from "../lib/site";
 import { storefront } from "../rental/store";
 import { Store } from "../rental/shop";
@@ -24,6 +25,7 @@ export default async function Home() {
   const data = await getShop();
   return (
     <>
+      <RecoveryRedirect />
       {data.products.map((p) => (
         <script
           key={p.id}

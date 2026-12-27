@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useCallback, useRef } from "react";
+import { recoveryFragment } from "./recovery";
 import { OrderPage } from "./orders";
 import { Menu, Bell, ArrowUpRight, Maximize, LogOut } from "lucide-react";
 import { State, Order } from "./engine";
@@ -257,7 +258,7 @@ export function Centre({
   const [rating, rate] = useState(""),
     [areaFilter, selectArea] = useState("");
   const [interactive, setInteractive] = useState(false);
-  useEffect(() => setInteractive(true), []);
+  const proof = useRef<ReturnType<typeof recoveryFragment>>(null);
   const session = signedIn,
     [s, load] = useState<State>(),
     [page, select] = useState("Overview"),
@@ -272,6 +273,30 @@ export function Centre({
     [privacy, hide] = useState(true),
     [time, tick] = useState(0),
     [chart, show] = useState(true);
+  useEffect(() => {
+    setInteractive(true);
+    if (signedIn) return;
+    const openLink = () => {
+      const link = recoveryFragment(location.hash) ??
+        (new URLSearchParams(location.search).has("error_code") ? { expired: true } : null);
+      if (link) {
+        history.replaceState(history.state, "", location.pathname);
+        set("");
+        proof.current = null;
+        if (link.expired) {
+          mode("recover");
+          set("This link is invalid or expired. Request another email.");
+        } else {
+          proof.current = link;
+          mode("link");
+        }
+      }
+    };
+    openLink();
+    window.addEventListener("hashchange", openLink);
+    return () => window.removeEventListener("hashchange", openLink);
+  }, [signedIn]);
+  const updating = action === "reset" || action === "link";
   const busy = useRef(false);
   const overview =
     !id &&
@@ -367,7 +392,7 @@ export function Centre({
   };
   if (!session)
     return (
-      <main className="shell login">
+      <main className="shell login" data-recovery="link-and-code">
         <form
           className="panel stack"
           method="post"
@@ -379,21 +404,28 @@ export function Centre({
             set("");
             try {
               const loginForm = e.currentTarget;
+              const { confirmation, ...fields } = values(loginForm);
+              if (updating && confirmation !== fields.password) {
+                set("Passwords do not match.");
+                return;
+              }
               const res = await fetch("/api/admin", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                  action,
-                  ...values(e.currentTarget),
+                  action: updating ? "reset" : action,
+                  ...fields,
+                  ...(action === "link" ? proof.current : {}),
                 }),
               });
               if (res.ok) {
                 if (action === "recover") {
                   mode("reset");
                   set(
-                    "If your email is registered, enter the code sent to your inbox.",
+                    "If the address is registered, open the newest reset link or enter the code from your email.",
                   );
-                } else if (action === "reset") {
+                } else if (updating) {
+                  proof.current = null;
                   mode("login");
                   set("Password updated. Sign in again.");
                   loginForm.reset();
@@ -414,11 +446,11 @@ export function Centre({
           }}
         >
           <img width="98" alt="Escape" src="/escape-logo.webp" />
-          <h2>Control Centre</h2>
-          <label>
+          <h2>{action === "link" ? "Set a new password" : "Control Centre"}</h2>
+          {action !== "link" && <label>
             Staff email
             <input type="email" required name="email" autoComplete="username" />
-          </label>
+          </label>}
           {action === "reset" && (
             <label>
               Recovery code
@@ -432,17 +464,27 @@ export function Centre({
           )}
           {action !== "recover" && (
             <label>
-              {action === "reset"
+              {updating
                 ? "New password • 12 or more characters"
                 : "Password"}
               <input
                 type="password"
                 name="password"
+                key={action}
+                minLength={updating ? 12 : undefined}
+                maxLength={updating ? 128 : 256}
                 required
                 autoComplete={
-                  action === "reset" ? "new-password" : "current-password"
+                  updating ? "new-password" : "current-password"
                 }
               />
+            </label>
+          )}
+          {updating && (
+            <label>
+              Confirm new password
+              <input name="confirmation" type="password" autoComplete="new-password"
+                required minLength={12} maxLength={128} />
             </label>
           )}
           {action === "login" && (
@@ -460,7 +502,7 @@ export function Centre({
             {action === "login"
               ? "Sign in"
               : action === "recover"
-                ? "Send reset code"
+                ? "Send reset email"
                 : "Update password"}
           </button>
           <button
@@ -468,6 +510,7 @@ export function Centre({
             className="icon"
             onClick={() => {
               if (busy.current) return;
+              proof.current = null;
               mode(action === "login" ? "recover" : "login");
               set("");
             }}

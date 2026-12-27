@@ -1,3 +1,4 @@
+import { siteOrigin } from "../../../lib/site";
 import { traced } from "../../../rental/monitor";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
@@ -53,39 +54,60 @@ async function handle(req: NextRequest) {
     if (limit.data !== true)
       return fail("Please wait before trying again.", 429);
     const email = z.string().email().max(254).safeParse(body.email);
-    if (!email.success) return fail("Check the email address.");
-    const auth = authClient();
+    const auth = authClient().auth;
     if (body.action === "recover") {
-      const { error } = await auth.auth.resetPasswordForEmail(email.data);
+      if (!email.success) return fail("Check the email address.");
+      const { error } = await auth.resetPasswordForEmail(email.data, {
+        redirectTo: siteOrigin() + "/admin/login",
+      });
       if (error && (!error.status || error.status >= 500))
-        return fail(
-          "Password recovery is temporarily unavailable. Please retry.",
-          503,
-        );
+        return fail("Password recovery is temporarily unavailable. Please retry.", 503);
       return out({ ok: true });
     }
-    if (
-      !z.string().min(12).max(128).safeParse(body.password).success ||
-      !z
-        .string()
-        .regex(/^\d{6,10}$/)
-        .safeParse(body.code).success
-    )
-      return fail(
-        "Enter the recovery code and at least 12 password characters.",
-      );
-    const verified = await auth.auth.verifyOtp({
-      email: email.data,
-      token: body.code,
-      type: "recovery",
+
+    if (!z.string().min(12).max(128).safeParse(body.password).success)
+      return fail("Choose a password of 12 to 128 characters.");
+    const invalid = () => fail("Invalid or expired recovery link or code. Request a fresh email.");
+    let token: string;
+    if (body.access !== undefined) {
+      // Default ConfirmationURL. Never trust fragment claims or accept refresh tokens.
+      if (typeof body.access !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(body.access))
+        return invalid();
+      token = body.access;
+    } else {
+      // Verify only when submitted, so visiting a custom link cannot consume it.
+      const hash = z.string().regex(/^[a-zA-Z0-9_-]{32,256}$/).safeParse(body.tokenHash);
+      const code = z.string().regex(/^\d{6,10}$/).safeParse(body.code);
+      const proof = hash.success ? { token_hash: hash.data } :
+        email.success && code.success ? { email: email.data, token: code.data } : null;
+      if (!proof) return invalid();
+      const verified = await auth.verifyOtp({ ...proof, type: "recovery" });
+      if (verified.error || !verified.data.session) return invalid();
+      token = verified.data.session.access_token;
+    }
+    const { data, error } = await auth.getUser(token);
+    if (error || !data.user?.email_confirmed_at || !(await roleOf(data.user.id)))
+      return invalid();
+    // The user's bearer token alone authorizes this update. Supabase enforces
+    // password policy and MFA. Never use an admin override or a client-supplied ID.
+    const changed = await fetch(new URL("/auth/v1/user", process.env.SUPABASE_URL), {
+      method: "PUT",
+      headers: {
+        apikey: process.env.SUPABASE_ANON_KEY!,
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password: body.password }),
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
     });
-    if (!verified.data.user || !(await roleOf(verified.data.user.id)))
-      return fail("Invalid or expired recovery code.");
-    const changed = await auth.auth.updateUser({ password: body.password });
-    await auth.auth.signOut();
-    return changed.error
-      ? fail("Unable to update this password. Contact the owner.")
-      : out({ ok: true });
+    if (!changed.ok)
+      return fail("Password change declined. Use a different strong password and a fresh email. If MFA is required, contact the owner.");
+    await client.auth.admin.signOut(token, "global").catch(() => {});
+    const response = out({ ok: true });
+    response.cookies.delete(sessionCookie);
+    return response;
   }
   if (body?.action === "login") {
     const input = z
