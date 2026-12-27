@@ -1,3 +1,4 @@
+if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") await import("./launch-hosts.mjs");
 import { setTimeout as delay } from "node:timers/promises";
 const base = "https://www.glodcore.in";
 const release = ["main","website-preview"].includes(process.env.GITHUB_REF_NAME);
