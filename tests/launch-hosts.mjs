@@ -26,3 +26,23 @@ try {
 } catch {
   console.log("::warning::FamGateway public documentation unavailable from hosted runner");
 }
+
+// Check only public documents. Report short, escaped documentation excerpts,
+// never merchant pages, redirects, credentials, API calls or payment links.
+for (const path of ["docs.txt", "openapi.json", "docs.php", "docs/api-reference.php", "ai-prompt.txt", "terms.php", "faq.php"]) {
+  try {
+    const response = await fetch("https://famgateway.in/" + path, {
+      redirect: "manual", signal: AbortSignal.timeout(10000)
+    });
+    console.log("::notice::" + path + " HTTP " + response.status);
+    if (!response.ok) continue;
+    const source = (await response.text()).replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+    const hits = source.match(/.{0,58}(?:sandbox|\btest(?:ing)?\b|minimum|maximum|min_amount|₹1\b|₹0\.|\bsettlement\b|self.payment|simulat\w+|refund\w*|\bmock\b).{0,122}/gi) || [];
+    for (const hit of hits.slice(0, 24)) {
+      console.log("::notice::" + path + " " + hit.replaceAll("%", "%25").replace(/[A-Za-z0-9_-]{28,}/g, "[redacted]"));
+    }
+  } catch {
+    console.log("::warning::Unavailable public documentation " + path);
+  }
+}
