@@ -100,7 +100,7 @@ export async function deliver(
   event = "Rental update",
 ) {
   if (!o.emailVerified) return failure("unverified");
-  const title = body && event !== "Receipt" ? "Invoice" : event;
+  const title = body && event === "Rental update" ? "Invoice" : event;
   const ledger = balance(o);
   return send(
     o.customer.email,
@@ -126,7 +126,7 @@ export async function deliver(
     body
       ? {
           filename:
-            (title === "Receipt" ? "Receipt-" + o.id : o.invoice) + ".pdf",
+            (title.endsWith("Receipt") ? "Receipt-" + o.id : o.invoice) + ".pdf",
           content: body.toString("base64"),
         }
       : undefined,
@@ -158,4 +158,12 @@ export async function ticketNotice(
     ],
     t.id + "-" + revision + "-" + reply,
   );
+}
+
+export function sendCheckoutCode(email: string, code: string, nonce: string) {
+  return send(email, "Verify your rental email", [
+    "Enter this code on the Escape checkout page to receive your receipt.",
+    code,
+    "Valid for 10 minutes. No booking or charge has been made. Ignore this message if you did not request it.",
+  ], "checkout-code-" + nonce);
 }

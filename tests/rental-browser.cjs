@@ -201,43 +201,47 @@ async function ready() {
       await page.goto(base + "/offers", { waitUntil: "networkidle" });
       await capture("offers");
     }
-    await page.goto(base + "/rent");
-    await page
-      .getByText("Slots available for 3 days", { exact: true })
-      .waitFor();
-    const next = async () => page.locator(".summary .btn").click();
-    await next();
-    await page.getByRole("button", { name: /3 days/ }).click();
-    await capture("plans");
-    await page.screenshot({ path: folder + "/plans.png" });
-    await next();
-    await page.locator('button[title^="' + date(2) + '"]').click();
-    await page.getByRole("button", { name: /10:00 am/i }).click();
-    await capture("schedule");
-    await page.screenshot({ path: folder + "/schedule.png" });
-    await next();
-    await page.getByLabel(/Extra DualSense/).selectOption("1");
-    await page.getByText("Request monitor", { exact: true }).click();
-    await page.getByPlaceholder("Preferred titles").fill("Sports");
-    await capture("addons");
-    await next();
-    await page.getByLabel("Locality").fill("Sample");
-    await page.getByLabel("PIN code").fill("411001");
-    await page.getByText("Check eligibility", { exact: true }).click();
-    for (const [key, v] of [
-      ["Full name", "Sample Renter"],
-      ["Mobile number", "9876543210"],
-      ["Email", "sample@example.test"],
-      ["Delivery address", "Sample address"],
-    ])
-      await page.getByLabel(key).fill(v);
-    await capture("details");
-    await page.getByText("Review order", { exact: true }).click();
-    await capture("review");
-    await page.getByText("Continue to payment", { exact: true }).click();
-    await capture("payment");
-    for (const checkbox of await page.getByRole("checkbox").all())
-      await checkbox.check();
+    const fillCheckout = async () => {
+      await page.goto(base + "/rent");
+      await page
+        .getByText("Slots available for 3 days", { exact: true })
+        .waitFor();
+      const next = async () => page.locator(".summary .btn").click();
+      await next();
+      await page.getByRole("button", { name: /3 days/ }).click();
+      await capture("plans");
+      await page.screenshot({ path: folder + "/plans.png" });
+      await next();
+      await page.locator('button[title^="' + date(2) + '"]').click();
+      await page.getByRole("button", { name: /10:00 am/i }).click();
+      await capture("schedule");
+      await page.screenshot({ path: folder + "/schedule.png" });
+      await next();
+      await page.getByLabel(/Extra DualSense/).selectOption("1");
+      await page.getByText("Request monitor", { exact: true }).click();
+      await page.getByPlaceholder("Preferred titles").fill("Sports");
+      await capture("addons");
+      await next();
+      await page.getByLabel("Locality").fill("Sample");
+      await page.getByLabel("PIN code").fill("411001");
+      await page.getByText("Check eligibility", { exact: true }).click();
+      for (const [key, v] of [
+        ["Full name", "Sample Renter"],
+        ["Mobile number", "9876543210"],
+        ["Email", "sample@example.test"],
+        ["Delivery address", "Sample address"],
+      ])
+        await page.getByLabel(key).fill(v);
+      await capture("details");
+      await page.getByText("Review order", { exact: true }).click();
+      await capture("review");
+      await page.getByText("Continue to payment", { exact: true }).click();
+      await capture("payment");
+      for (const checkbox of await page.getByRole("checkbox").all())
+        await checkbox.check();
+    };
+    await require("./automatic-browser.cjs")(page, base, fillCheckout);
+    await fillCheckout();
     await page.getByText("Submit rental request", { exact: true }).click();
     await page.getByText("Rental request received", { exact: true }).waitFor();
     await page.getByText("Order timeline", { exact: true }).waitFor();

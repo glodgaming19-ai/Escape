@@ -1,12 +1,27 @@
 import type { NextConfig } from "next";
+const pdfAssets = [
+  "./public/escape-ticket-logo.png",
+  "./public/document-fonts/*.ttf",
+];
 const config: NextConfig = {
   poweredByHeader: false,
   devIndicators: false,
   outputFileTracingIncludes: {
-    "/api/document": [
-      "./public/escape-ticket-logo.png",
-      "./public/document-fonts/*.ttf",
-    ],
+    "/api/document": pdfAssets,
+    "/api/rentals": pdfAssets,
+    "/api/famgateway/webhook": pdfAssets,
+  },
+  // Start checkout on the same origin as the provider return page. Never
+  // redirect webhook calls or private tracking links.
+  async redirects() {
+    return [
+      {
+        source: "/rent",
+        has: [{ type: "host", value: "escape[.]glodcore[.]in" }],
+        destination: "https://www.glodcore.in/rent",
+        permanent: false,
+      },
+    ];
   },
   serverExternalPackages: ["@electric-sql/pglite"],
   async headers() {

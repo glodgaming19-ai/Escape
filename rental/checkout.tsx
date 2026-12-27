@@ -301,6 +301,8 @@ export function Rental({ d }: { d: Shop }) {
     [busy, wait] = useState(false),
     [access, done] = useState<Access>(),
     [month, pick] = useState(d.settings.earliest.slice(0, 7));
+  const [challenge, setChallenge] = useState<{email:string; nonce:string}>();
+  const [mailCode, setMailCode] = useState("");
   const [customer, edit] = useState<Record<string, string>>({});
   const p = d.products.find((v) => v.id === id),
     s = d.settings,
@@ -487,6 +489,7 @@ export function Rental({ d }: { d: Shop }) {
         const r = await api("order", {
           ...body,
           requestKey,
+          ...(calendar?.automatic ? {emailProof:{nonce:challenge?.nonce,code:mailCode}} : {}),
           paymentMode: calendar?.automatic ? "automatic" : "manual",
         });
         if (calendar?.automatic) {
@@ -1045,6 +1048,25 @@ export function Rental({ d }: { d: Shop }) {
                             confirmed after FamGateway verifies the exact total.
                           </p>
                           <Breakdown q={q} />
+                          <p>Verify {customer.email} to receive your booking confirmation and receipt. Your dates are held only after you select Reserve &amp; pay.</p>
+                          <button className="icon" type="button" disabled={busy} onClick={async()=>{
+                            if(sending.current)return;
+                            sending.current=true;
+                            wait(true);
+                            show("");
+                            try {
+                              const email=customer.email;
+                              const {nonce}=await api("checkoutCode",{email});
+                              setChallenge({email,nonce});
+                              setMailCode("");
+                            } catch(e){show((e as Error).message);}
+                            finally{wait(false);sending.current=false;}
+                          }}>{challenge?.email===customer.email?"Resend code":"Send email code"}</button>
+                          {challenge?.email===customer.email && <label>
+                            Email code · valid for 10 minutes
+                            <input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}"
+                              required maxLength={6} value={mailCode} onChange={e=>setMailCode(e.target.value)}/>
+                          </label>}
                         </>
                       ) : (
                         <>
@@ -1077,7 +1099,7 @@ export function Rental({ d }: { d: Shop }) {
                       </label>
                       <button
                         className="btn"
-                        disabled={busy || !available || !calendar || !start}
+                        disabled={busy || !available || !calendar || !start || (calendar.automatic && (challenge?.email!==customer.email || mailCode.length!==6))}
                       >
                         {calendar?.automatic
                           ? "Reserve & pay " + money(charge(q) + q.deposit)

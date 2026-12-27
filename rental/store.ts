@@ -1,4 +1,4 @@
-import { reservationsReleased } from "../lib/deployment";
+import { checkoutAccess, staffTrial, launchReady, mailReady } from "./launch";
 import { currentInstagram } from "../lib/site";
 import { enabled } from "./gateway";
 import { measure } from "./monitor";
@@ -69,10 +69,16 @@ async function readCatalogue(current: number) {
     const { data, error } = await db().rpc("rental_catalog");
     if (!error) {
       const catalogue = shop(data || defaults, Date.now());
-      if (!reservationsReleased()) catalogue.settings.paused = true;
+      const allowed = await checkoutAccess();
+      if (process.env.VERCEL_ENV === "production") {
+        catalogue.settings.manualFallback = false;
+        catalogue.products = catalogue.products.filter(p=>p.id==="PS5");
+      }
       catalogue.automatic =
-        reservationsReleased() && enabled() && (await db().rpc("rental_gateway_ready")).data === true;
-      if (current === version)
+        allowed && mailReady() && enabled() && (await db().rpc("rental_gateway_ready")).data === true;
+      if (!allowed || (process.env.VERCEL_ENV==="production" &&
+        (!catalogue.automatic || !launchReady(data || defaults,Date.now())))) catalogue.settings.paused=true;
+      if (!staffTrial() && current === version)
         cached = { until: Date.now() + 15000, catalogue };
       measure("catalog.miss", performance.now() - started);
       return catalogue;
@@ -84,6 +90,7 @@ async function readCatalogue(current: number) {
   return baseShop;
 }
 export async function storefront() {
+  if (staffTrial()) return readCatalogue(version).catch(()=>baseShop);
   if (cached && cached.until > Date.now()) {
     measure("catalog.hit", 0);
     return cached.catalogue;
