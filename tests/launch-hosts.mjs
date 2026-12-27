@@ -26,3 +26,15 @@ try {
 } catch {
   console.log("::warning::FamGateway public documentation unavailable from hosted runner");
 }
+
+// Next may stream a not-found page with HTTP 200. Check the denial itself.
+const check = await fetch("https://www.glodcore.in/admin/gateway-check", {
+  redirect: "manual", signal: AbortSignal.timeout(15000)
+});
+const html = await check.text();
+if (!(check.status === 404 || (check.status === 200 && html.includes("NEXT_HTTP_ERROR_FALLBACK;404"))) ||
+    /Create one live|Open FamGateway|Gateway order |pay\.php\?order_id=/i.test(html)) {
+  throw Error("Owner diagnostic denial could not be confirmed");
+}
+console.log("::notice::Owner diagnostic denied signed out, no checkout or order. Route metadata present " +
+  html.includes("Owner payment check"));

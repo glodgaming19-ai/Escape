@@ -156,3 +156,24 @@ test("one ₹1 POST, no rental writes, independent verification and replay prote
     }),
   );
 });
+
+test("deployment SQL passes only before use and rollback preserves every claim", async () => {
+  const pg = new PGlite();
+  const sql = (name: string) => readFileSync("docs/owner-gateway-" + name + ".sql", "utf8");
+  try {
+    await pg.exec("create role anon; create role authenticated; create role service_role bypassrls;");
+    await pg.exec(sql("check"));
+    const result = async () => (await pg.query<{result:string}>(sql("verify"))).rows[0].result;
+    assert.equal(await result(), "PASS");
+    await pg.exec("grant select on owner_gateway_check to anon");
+    assert.equal(await result(), "STOP");
+    await pg.exec(sql("rollback"));
+    await pg.exec(sql("check"));
+    await pg.exec("insert into owner_gateway_check(requested_by) values(gen_random_uuid())");
+    assert.equal(await result(), "STOP");
+    await assert.rejects(pg.exec(sql("rollback")), /already claimed/);
+    assert.equal((await pg.query("select singleton from owner_gateway_check")).rows.length, 1);
+  } finally {
+    await pg.close();
+  }
+});
