@@ -1,3 +1,4 @@
+import { receiveDiagnostic } from "../../../../lib/owner-gateway-check";
 import { NextRequest } from "next/server";
 import { famGatewayConfig } from "../../../../lib/famgateway-config";
 import { signedNotice } from "../../../../rental/gateway";
@@ -39,7 +40,10 @@ async function handle(req: NextRequest) {
   try {
     const state = await readState();
     const order = state.orders.find((o) => o.gateway?.id === event.id);
-    if (!order) return fail(503);
+    if (!order)
+      return (await receiveDiagnostic(event))
+        ? Response.json({ ok: true })
+        : fail(503);
     await reconcile(order, event);
     return Response.json({ ok: true });
   } catch {
