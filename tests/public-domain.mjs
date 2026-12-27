@@ -26,9 +26,14 @@ for(let i=0;i<(release?20:1);i++){
     if(current){
       if (release && !(await page("/admin/login")).includes('data-mail="smtp-v1"')) {stage="awaiting recovery deployment";throw Error();}
       for(const path of ["/admin/login","/admin","/faq","/confirmation","/payment","/feedback"]) await page(path);
-      if(!(await page("/rent")).includes('data-booking="paused"')) throw Error();
+      const rental = await page("/rent");
+      if (!rental.includes('data-booking="paused"')) {
+        if (!rental.includes('id="stepHeading"') || !rental.includes('automatic\\":true') ||
+            !rental.includes('gtaVerified\\":true') || !rental.includes('manualFallback\\":false')) throw Error();
+        console.log("::notice::Public automatic checkout available");
+      } else console.log("::notice::Public checkout paused");
     }
-    console.log(current ? "::notice::Public routes, booking pause and staff redirect passed" : "::notice::Existing catalogue baseline passed");
+    console.log(current ? "::notice::Public routes, booking state and staff redirect passed" : "::notice::Existing catalogue baseline passed");
     process.exit(0);
   } catch {
     if (!release || i===19) { console.log("::error::Public check failed at "+stage);process.exit(1); }

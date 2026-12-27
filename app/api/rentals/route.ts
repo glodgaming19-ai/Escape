@@ -1,4 +1,6 @@
 import { dateKey } from "../../../rental/catalog";
+import { checkoutAccess, launchReady, mailReady } from "../../../rental/launch";
+import { requestCheckoutCode, verifyCheckoutEmail } from "../../../rental/checkout-email";
 import { reservationsReleased } from "../../../lib/deployment";
 import { famGatewayConfig } from "../../../lib/famgateway-config";
 import { reserve } from "../../../rental/gateway";
@@ -64,7 +66,9 @@ async function handle(req: NextRequest) {
         response.headers.set("X-Operation", "rentals." + action);
       return response;
     };
-    if (!reservationsReleased() && ["calendar", "order"].includes(action))
+    const purchase = ["calendar", "order", "checkoutCode"].includes(action);
+    const production = process.env.VERCEL_ENV === "production";
+    if (purchase && !(await checkoutAccess()))
       return send({ error: "Reservations are paused. Contact Escape for updates." }, 503);
     const restricted = [
       "testEmail",
@@ -216,6 +220,7 @@ async function handle(req: NextRequest) {
       if (
         ![
           "area",
+          "checkoutCode",
           "calendar",
           "track",
           "order",
@@ -233,7 +238,7 @@ async function handle(req: NextRequest) {
         "local";
       const { data } = await db().rpc("consume_limit", {
         p_key: hash("v2:" + action + ":" + ip),
-        p_max: ["order", "followup", "resume", "ask"].includes(action)
+        p_max: action === "checkoutCode" ? 5 : ["order", "followup", "resume", "ask"].includes(action)
           ? 12
           : action === "verifyPayment"
             ? 180
@@ -276,7 +281,7 @@ async function handle(req: NextRequest) {
     const mode =
       action === "admin" && d.overview
         ? "overview"
-        : action === "calendar" || action === "diagnose"
+        : action === "calendar" || action === "diagnose" || action === "checkoutCode"
           ? "calendar"
           : action === "track" || action === "verifyPayment"
             ? "track"
@@ -286,7 +291,18 @@ async function handle(req: NextRequest) {
         mode === "track" ? z.string().max(80).parse(d.id) : "",
       ),
       now = Date.now();
+    if (purchase && production &&
+        (s.revision < 0 || !mailReady() || !launchReady(s.config, now) ||
+          (action!=="checkoutCode" && d.product!=="PS5") ||
+          (action==="order" && d.paymentMode!=="automatic")))
+      return send({error:"Rentals are unavailable. No new payment was requested."},503);
     switch (action) {
+      case "checkoutCode": {
+        if (!production || !(await gatewayReady()))
+          return send({error:"Online checkout is temporarily unavailable."},503);
+        const result = await requestCheckoutCode(d.email);
+        return send(result,result.status);
+      }
       case "admin": {
         const cfg = famGatewayConfig();
         return send({
@@ -413,6 +429,7 @@ async function handle(req: NextRequest) {
           "Rental scheduling is offline while the database is upgraded.",
         );
         const automatic = await gatewayReady();
+        if (production && !automatic) return send({error:"Online checkout is temporarily unavailable."},503);
         const { diagnostics, ...result } = calendar(s, d, now, automatic);
         // Staff diagnostics still show future stock while the public gate is closed.
         if (result.closed)
@@ -445,7 +462,12 @@ async function handle(req: NextRequest) {
         const target = automatic
           ? s.orders.find((o) => o.id === r.id)
           : undefined;
-        if (target) reserve(target, now);
+        if (target) {
+          reserve(target, now);
+          check(await verifyCheckoutEmail(target.customer.email, d.emailProof),
+            "Check your email code or request a new one. No payment has been made.");
+          target.emailVerified = true;
+        }
         try {
           await commit(s, "customer", action, r.id);
         } catch (error) {

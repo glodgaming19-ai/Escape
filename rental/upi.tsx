@@ -37,7 +37,7 @@ export function Upi({
   useEffect(() => claimPaymentSilence(), []);
   useEffect(() => {
     let live = true,
-      timer: number;
+      timer: number, failures = 0;
     async function poll() {
       try {
         const result: Session = await api("verifyPayment", {
@@ -46,6 +46,7 @@ export function Upi({
           final: retry > 0,
         });
         if (!live) return;
+        failures = 0;
         sync(result.serverTime - Date.now());
         set(result);
         show("");
@@ -62,7 +63,9 @@ export function Upi({
         if (["creating", "pending"].includes(result.state))
           timer = window.setTimeout(poll, 6000);
       } catch (e) {
-        if (live) show((e as Error).message);
+        if (!live) return;
+        show((e as Error).message);
+        if (++failures <= 4) timer = window.setTimeout(poll, 6000 * failures);
       }
     }
     poll();

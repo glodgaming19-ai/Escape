@@ -35,7 +35,15 @@ async function persist(id: string, change: (s: State, o: Order) => boolean) {
     }
     // Schedule only after the winning commit, outside the retry path.
     if (o.emailVerified && o.gateway.state === "paid")
-      after(async () => { await deliver(o, undefined, "Payment received"); });
+      after(async () => {
+        try {
+          const { rentalPdf } = await import("./pdf");
+          await deliver(o, await rentalPdf(o,"Receipt"), "Payment confirmed • Receipt");
+        } catch {
+          console.warn("Rental receipt generation failed");
+          await deliver(o, undefined, "Payment confirmed");
+        }
+      });
     return o;
 
   }

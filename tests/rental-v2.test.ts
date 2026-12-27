@@ -986,3 +986,198 @@ test("webhooks cannot substitute verification, change amounts or auto-confirm a 
   assert.equal(o.status, "Expired");
   assert.equal(s.orders[0].status, "Pending Approval");
 });
+
+import { launchReady, staffTrial } from "../rental/launch";
+import { rentalPdf } from "../rental/pdf";
+
+test("launch prices and automatic kit holds respect the supplier turnaround for every duration", async () => {
+  const handover = ist("2026-12-30", "10:00");
+  const cfg = setup().config;
+  Object.assign(cfg.settings, {
+    manualFallback: false,
+    earliest: "2026-12-30",
+  });
+  Object.assign(cfg.suppliers[0], {
+    until: "2027-01-06",
+    deadline: "2027-01-06T12:00:00+05:30",
+  });
+  Object.assign(cfg.addons[0], { approved: true, enabled: true });
+  assert.equal(launchReady(cfg, now), true);
+  for (const [i, price] of [
+    999, 1899, 2799, 3699, 4599, 5399, 6199,
+  ].entries()) {
+    const s = setup();
+    s.config = structuredClone(cfg);
+    const days = i + 1;
+    const input = {
+      ...request,
+      days,
+      start: handover,
+      addons: [{ id: "extra", count: 1 }],
+      expected: (price + 250 * days) * 100,
+    };
+    const dates = () =>
+      calendar(s, input, now, true).dates.flatMap((d) => d.times);
+    assert.ok(dates().includes(handover));
+    if (days === 7) assert.deepEqual(dates(), [handover]);
+    createOrder(s, input, now, true);
+    const o = s.orders[0];
+    assert.equal(o.end, handover + days * day);
+    assert.equal(o.units.length, 4);
+    reserve(o, now);
+    assert.equal(o.gateway!.amount, input.expected);
+    assert.ok(!dates().includes(handover));
+    expire(s, now + 11 * 60000);
+    assert.ok(dates().includes(handover));
+  }
+  for (const flag of [
+    "paused",
+    "manualFallback",
+    "gtaVerified",
+    "policiesApproved",
+    "deliveryEnabled",
+  ] as const) {
+    const changed = structuredClone(cfg);
+    changed.settings[flag] = !changed.settings[flag];
+    assert.equal(launchReady(changed, now), false);
+  }
+  cfg.suppliers[0].permission = false;
+  assert.equal(launchReady(cfg, now), false);
+  assert.equal(
+    staffTrial({
+      NODE_ENV: "production",
+      VERCEL_ENV: "production",
+      RENTAL_BOOKINGS_ENABLED: "staff",
+    }),
+    true,
+  );
+  assert.equal(
+    staffTrial({
+      NODE_ENV: "production",
+      VERCEL_ENV: "preview",
+      RENTAL_BOOKINGS_ENABLED: "staff",
+    }),
+    false,
+  );
+  const { o, s, g } = automatic();
+  o.gateway = {
+    ...g,
+    state: "pending",
+    deadline: now + 600000,
+    id: providerID,
+  };
+  applyProof(
+    s,
+    o,
+    {
+      status: "success",
+      transaction: "test",
+      utr: "123456789012",
+      amount: g.amount,
+    },
+    now + 1000,
+  );
+  assert.equal(o.status, "Confirmed");
+  assert.equal(
+    (await rentalPdf(o, "Receipt")).subarray(0, 4).toString(),
+    "%PDF",
+  );
+});
+
+import { NextRequest } from "next/server";
+import { POST as rentalPost } from "../app/api/rentals/route";
+test("guarded production order API requires email verification and performs one provider POST across retries", async (t) => {
+  const env = { ...process.env };
+  t.after(() => {
+    process.env = env;
+  });
+  const origin = "https://www.glodcore.in";
+  Object.assign(process.env, {
+    NODE_ENV: "production",
+    VERCEL_ENV: "production",
+    SITE_URL: origin,
+    SUPABASE_URL: "https://ljmjxhjummdkqsyvjeaj.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "fixture",
+    RESEND_API_KEY: "fixture",
+    TICKET_EMAIL_FROM: "test@example.test",
+    FAMGATEWAY_LIVE_ENABLED: "true",
+    RENTAL_FAMGATEWAY_ENABLED: "true",
+    RENTAL_BOOKINGS_ENABLED: "true",
+    ESCAPE_UPI_ID: "merchant@fam",
+    FAMGATEWAY_API_KEY: "fixture",
+  });
+  t.mock.method(Date, "now", () => now);
+  const state = setup();
+  state.revision = 5;
+  Object.assign(state.config.settings, {
+    manualFallback: false,
+    earliest: "2026-12-30",
+  });
+  let sent = 0;
+  const paths: string[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: string, init: RequestInit) => {
+      const path = new URL(input).pathname;
+      const body = JSON.parse(String(init.body || "{}"));
+      paths.push(path);
+      if (
+        path.endsWith("/consume_limit") ||
+        path.endsWith("/rental_gateway_ready")
+      )
+        return Response.json(true);
+      if (path.endsWith("/rental_read")) return Response.json(state);
+      if (path.endsWith("/arena_customer_verify"))
+        return Response.json("verified");
+      if (path.endsWith("/rental_commit")) {
+        assert.equal(body.expected, state.revision);
+        Object.assign(state, body.payload);
+        state.revision++;
+        return Response.json(true);
+      }
+      if (path === "/api/create-order") {
+        assert.equal(state.orders[0].gateway?.state, "creating");
+        assert.equal(body.amount, 999);
+        assert.equal(body.webhook_url, origin + "/api/famgateway/webhook");
+        assert.equal(body.redirect_url, origin + "/payment");
+        sent++;
+        const reply = created("999.00");
+        reply.data.amount = "999.00";
+        return Response.json(reply);
+      }
+      throw Error("Unexpected fixture request");
+    },
+  );
+  const input = {
+    ...request,
+    action: "order",
+    start: ist("2026-12-30", "10:00"),
+    requestKey: randomUUID(),
+    paymentMode: "automatic",
+  };
+  const run = (extra: object = {}) =>
+    rentalPost(
+      new NextRequest(origin + "/api/rentals", {
+        method: "POST",
+        headers: { origin },
+        body: JSON.stringify({ ...input, ...extra }),
+      }),
+    );
+  assert.equal((await run({ paymentMode: "manual" })).status, 503);
+  assert.equal((await run()).status, 409);
+  assert.equal(sent, 0);
+  assert.equal(state.orders.length, 0);
+  const response = await run({
+    emailProof: { nonce: "a".repeat(64), code: "123456" },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(state.orders[0].emailVerified, true);
+  assert.equal(state.orders[0].gateway?.state, "pending");
+  assert.deepEqual(await (await run()).json(), await response.json());
+  assert.equal(sent, 1);
+  assert.equal(
+    paths.filter((p) => p.endsWith("/arena_customer_verify")).length,
+    1,
+  );
+});

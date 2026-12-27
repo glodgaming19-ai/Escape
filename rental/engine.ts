@@ -347,7 +347,7 @@ export function calendar(
       for (const t of handovers) {
         const start = ist(date, t),
           end = start + day * input.days;
-        if (start <= now) continue;
+        if (start <= now || (automatic && start < now + 11 * 60000)) continue;
         const assigned = allocate(s, quote.kinds, start, end, now);
         if (assigned) {
           times.push(start);
