@@ -398,12 +398,12 @@ export function Detail({
             invoice={o.invoice}
             paid={o.payments.some((p) => p.verified)}
           />
-          {o.invoice && o.emailVerified && (
-            <button
+          {o.emailVerified && ["Invoice","Receipt"].filter(kind=>kind==="Invoice"?o.invoice:o.payments.some(p=>p.verified)).map(kind=>(
+            <button key={kind}
               className="btn ghost"
               onClick={async () => {
                 if (
-                  !confirm("Send this invoice to the verified customer email?")
+                  !confirm("Send this "+kind.toLowerCase()+" to the verified customer email?")
                 )
                   return;
                 try {
@@ -412,23 +412,23 @@ export function Detail({
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       id: o.id,
-                      kind: "Invoice",
+                      kind,
                       send: true,
                     }),
                   });
                   alert(
                     r.ok
-                      ? "Invoice accepted by email provider"
-                      : "Email unavailable. Check sender configuration.",
+                      ? kind+" accepted by email provider"
+                      : (await r.json().catch(()=>null))?.error || "Email unavailable. Check sender configuration.",
                   );
                 } catch {
                   alert("Delivery could not be verified.");
                 }
               }}
             >
-              Email invoice
+              Email {kind.toLowerCase()}
             </button>
-          )}
+          ))}
           {!o.invoice && i >= 2 && (
             <button className="btn ghost" onClick={() => run("invoice")}>
               Generate invoice

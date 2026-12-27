@@ -9,7 +9,7 @@ import {
   reconcile,
 } from "../../../rental/gateway-service";
 import { traced } from "../../../rental/monitor";
-import { deliver } from "../../../rental/mail";
+import { deliver, ticketNotice, testDelivery } from "../../../rental/mail";
 import { after, NextRequest, NextResponse } from "next/server";
 import { health, measure } from "../../../rental/monitor";
 import { staffMember } from "../../../lib/admin";
@@ -67,6 +67,7 @@ async function handle(req: NextRequest) {
     if (!reservationsReleased() && ["calendar", "order"].includes(action))
       return send({ error: "Reservations are paused. Contact Escape for updates." }, 503);
     const restricted = [
+      "testEmail",
       "admin",
       "change",
       "scan",
@@ -130,6 +131,16 @@ async function handle(req: NextRequest) {
       }
       if (!["owner", "admin"].includes(staff.role))
         return send({ error: "Access denied." }, 403);
+      if (action === "testEmail") {
+        if (localMode()) return send({error:"Production only."},403);
+        const client = db();
+        const quota = await client.rpc("consume_limit", {p_key:hash("test-mail:"+staff.id),p_max:2});
+        if (quota.data !== true) return send({error:"Wait ten minutes before another test."},429);
+        const {data:{user}} = await client.auth.admin.getUserById(staff.id);
+        if (!user?.email_confirmed_at || !user.email) return send({error:"Confirmed staff email required."},403);
+        const result = await testDelivery(user.email);
+        return send(result, result.ok ? 200 : result.status);
+      }
       if (action === "orders") {
         const filter = z
           .object({
@@ -343,13 +354,14 @@ async function handle(req: NextRequest) {
           target,
         );
         const changed = s.orders.find((o) => o.id === target);
-        if (
-          changed?.emailVerified &&
-          ["payment", "transition", "schedule"].includes(d.op)
-        ) {
-          after(async () => {
-            if (!(await deliver(changed)))
-              console.warn("Rental update not sent", changed.id);
+        if (changed?.emailVerified && ["verify","payment","transition","schedule"].includes(d.op)) {
+          const event = d.op === "payment" ? "Payment update" : d.op === "verify" ? "Booking summary" : "Rental update";
+          after(async () => { await deliver(changed, undefined, event); });
+        }
+        if (d.op === "request") {
+          const ticket = s.requests.find(t=>t.id===target);
+          if (ticket) after(async () => {
+            await ticketNotice(ticket,s.orders.find(o=>o.id===ticket.order),true,s.revision);
           });
         }
         return send({ ok: true });
@@ -442,6 +454,12 @@ async function handle(req: NextRequest) {
             if (previous) return send(previous);
           }
           throw error;
+        }
+        if (action === "ask") {
+          const ticket = s.requests.find(t=>t.id===r.id);
+          if (ticket) after(async () => {
+            await ticketNotice(ticket,s.orders.find(o=>o.id===ticket.order),false,s.revision);
+          });
         }
         if (target?.gateway) await initialize(target.id, target.gateway);
         return send(r);

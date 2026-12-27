@@ -16,6 +16,9 @@ export async function checkRecovery(page, base) {
     await page.getByText("Forgot password?").click();
     await page.getByText("Send reset email").waitFor();
   }
+  await page.goto(login + "#type=invite&access_token=example.test.only");
+  await page.getByText(/Ask the owner to assign your role/).waitFor();
+  assert.equal(page.url(),login);
   await page.goto(login + "#error_code=otp_expired");
   await page.getByText(/link is invalid or expired/).waitFor();
   assert.equal(page.url(),login);

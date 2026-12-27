@@ -1,3 +1,5 @@
+import { after } from "next/server";
+import { deliver } from "./mail";
 import { famGatewayConfig } from "../lib/famgateway-config";
 import { db } from "../lib/db";
 import { check } from "./config";
@@ -27,10 +29,15 @@ async function persist(id: string, change: (s: State, o: Order) => boolean) {
     if (!change(s, o)) return o;
     try {
       await commit(s, "FamGateway", "UPI • " + o.gateway.state, id);
-      return o;
     } catch (error) {
       if (n === 3) throw error;
+      continue;
     }
+    // Schedule only after the winning commit, outside the retry path.
+    if (o.emailVerified && o.gateway.state === "paid")
+      after(async () => { await deliver(o, undefined, "Payment received"); });
+    return o;
+
   }
   throw Error("Payment persistence unavailable");
 }

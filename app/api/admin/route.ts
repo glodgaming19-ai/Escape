@@ -1,3 +1,4 @@
+import { recoveryFailure } from "../../../lib/recovery-mail";
 import { siteOrigin } from "../../../lib/site";
 import { traced } from "../../../rental/monitor";
 import { createHash } from "node:crypto";
@@ -47,22 +48,24 @@ async function handle(req: NextRequest) {
       "local";
     const limit = await client.rpc("consume_limit", {
       p_key: createHash("sha256")
-        .update("recovery:" + ip)
+        .update("recovery:" + body.action + ":" + ip)
         .digest("hex"),
       p_max: 5,
     });
+    if (limit.error) return fail("Recovery service unavailable. Please retry later.", 503);
     if (limit.data !== true)
-      return fail("Please wait before trying again.", 429);
-    const email = z.string().email().max(254).safeParse(body.email);
+      return fail("Too many attempts. Wait ten minutes before trying again.", 429);
+    const email = z.string().trim().email().max(254).safeParse(body.email);
     const auth = authClient().auth;
     if (body.action === "recover") {
       if (!email.success) return fail("Check the email address.");
       const { error } = await auth.resetPasswordForEmail(email.data, {
         redirectTo: siteOrigin() + "/admin/login",
       });
-      if (error && (!error.status || error.status >= 500))
-        return fail("Password recovery is temporarily unavailable. Please retry.", 503);
-      return out({ ok: true });
+      const issue = error && recoveryFailure(error);
+      const result = issue ? fail(issue.error, issue.status) : out({ ok: true });
+      result.headers.set("X-Operation", "admin.recover." + (issue?.reason ?? "requested"));
+      return result;
     }
 
     if (!z.string().min(12).max(128).safeParse(body.password).success)
@@ -82,6 +85,8 @@ async function handle(req: NextRequest) {
         email.success && code.success ? { email: email.data, token: code.data } : null;
       if (!proof) return invalid();
       const verified = await auth.verifyOtp({ ...proof, type: "recovery" });
+      if (verified.error?.status === 429)
+        return fail("Too many verification attempts. Wait before requesting a fresh email.", 429);
       if (verified.error || !verified.data.session) return invalid();
       token = verified.data.session.access_token;
     }

@@ -16,6 +16,7 @@ test("recovery uses Supabase user authorization and preserves staff roles", asyn
   const auth = "https://test.invalid";
   Object.assign(process.env, {SITE_URL:origin,SUPABASE_URL:auth,SUPABASE_ANON_KEY:"public-test",SUPABASE_SERVICE_ROLE_KEY:"server-test"});
   delete process.env.VERCEL_ENV;
+  let authFailure = 0;
   const user = {id:"test-user",email_confirmed_at:"2026-01-01"};
   const email = "test@example.com", password = "example only password";
   const access = "test.staff.token", tokenHash = "a".repeat(64);
@@ -31,6 +32,7 @@ test("recovery uses Supabase user authorization and preserves staff roles", asyn
       assert.equal(url.searchParams.get("redirect_to"),origin+"/admin/login");
       assert.equal(body.email,email);
       requests++;
+      if (authFailure) return Response.json({msg:"secret SMTP response"},{status:authFailure});
       return Response.json({});
     }
     if (url.pathname === "/auth/v1/verify") {
@@ -58,6 +60,11 @@ test("recovery uses Supabase user authorization and preserves staff roles", asyn
   }));
   assert.equal((await send({action:"recover",email})).status,200);
   assert.equal(requests,1);
+  for (authFailure of [429,400,500]) {
+    const response = await send({action:"recover",email});
+    assert.equal(response.status,authFailure===429?429:503);
+    assert.doesNotMatch(await response.text(),/secret SMTP response/);
+  }
   assert.equal((await send({access:"bad.link.token"})).status,400);
   assert.equal((await send({access,password:"short"})).status,400);
   role=null;

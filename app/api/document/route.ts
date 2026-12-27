@@ -42,7 +42,7 @@ async function handle(req: NextRequest) {
   )
     return new Response(null, { status: 400 });
   const staff = body.send ? await admin() : null;
-  if (body.send && (!staff || !o.emailVerified || kind !== "Invoice"))
+  if (body.send && (!staff || !o.emailVerified || !["Invoice","Receipt"].includes(kind)))
     return new Response(null, { status: 403 });
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
@@ -150,9 +150,9 @@ async function handle(req: NextRequest) {
   line(new URL(productionSite).host + "   •   Pune, Maharashtra");
   const bytes = Buffer.from(await pdf.save());
   if (body.send && staff) {
-    await logAction(staff.id, "Invoice email requested", o.id);
-    const sent = await deliver(o, bytes);
-    return Response.json({ sent }, { status: sent ? 200 : 503 });
+    await logAction(staff.id, kind+" email requested", o.id);
+    const result = await deliver(o, bytes, kind);
+    return result.ok ? Response.json({sent:true}) : Response.json({sent:false,error:result.error},{status:result.status});
   }
   return new Response(bytes, {
     headers: {

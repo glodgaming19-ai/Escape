@@ -283,7 +283,10 @@ export function Centre({
         history.replaceState(history.state, "", location.pathname);
         set("");
         proof.current = null;
-        if (link.expired) {
+        if ("invite" in link) {
+          mode("recover");
+          set("Ask the owner to assign your role after accepting the invitation, then request a password reset below.");
+        } else if (link.expired) {
           mode("recover");
           set("This link is invalid or expired. Request another email.");
         } else {
@@ -392,7 +395,7 @@ export function Centre({
   };
   if (!session)
     return (
-      <main className="shell login" data-recovery="link-and-code">
+      <main className="shell login" data-recovery="link-and-code" data-mail="smtp-v1">
         <form
           className="panel stack"
           method="post"
@@ -422,7 +425,7 @@ export function Centre({
                 if (action === "recover") {
                   mode("reset");
                   set(
-                    "If the address is registered, open the newest reset link or enter the code from your email.",
+                    "If eligible, check your inbox and spam for the newest reset link or code. Delivery is not confirmed.",
                   );
                 } else if (updating) {
                   proof.current = null;
@@ -883,6 +886,21 @@ export function Centre({
                     ))}
                 </article>
               )}
+            {page === "Settings" && (
+              <article className="panel stack">
+                <h3>Transactional email</h3>
+                <p>Send one test to your confirmed staff inbox. Password resets use Supabase SMTP separately.</p>
+                <button className="icon" onClick={async () => {
+                  if (busy.current) return;
+                  busy.current=true;
+                  try {
+                    const result = await api("testEmail");
+                    set("Resend accepted the test. Check your inbox and Resend delivery log. ID " + result.id);
+                  } catch (e) { set((e as Error).message); }
+                  finally { busy.current=false; }
+                }}>Send me a test email</button>
+              </article>
+            )}
             {owner && page === "Owner" && (
               <section className="stack">
                 {!c.settings.paused && (

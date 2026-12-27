@@ -7,7 +7,7 @@ for (const route of ["/", "/plans", "/rent", "/offers", "/rentals", "/feedback",
   assert.doesNotMatch(html, /href="\/rent[?"]|id="stepHeading"|__next_error__/);
   if (route === "/rent") assert.match(html, /data-booking="paused"/);
 }
-for (const action of ["order", "calendar", "admin", "orders"]) {
+for (const action of ["order", "calendar", "admin", "orders", "testEmail"]) {
   const response = await fetch(base + "/api/rentals", {
     method: "POST", headers: { Origin: base, "Content-Type": "application/json" },
     body: JSON.stringify({ action, paymentMode: "manual" }),

@@ -23,7 +23,7 @@ for(let i=0;i<(release?20:1);i++){
     console.log("::notice::Public homepage HTTP 200 " + (current?"V2.1":"earlier version") + (home.includes("Doorstep rentals")?" rental catalogue":""));
     for (const path of ["/rentals","/plans","/guide","/offers","/addons","/contact","/policies","/track"]) await page(path);
     if(current){
-      if (release && !(await page("/admin/login")).includes('data-recovery="link-and-code"')) {stage="awaiting recovery deployment";throw Error();}
+      if (release && !(await page("/admin/login")).includes('data-mail="smtp-v1"')) {stage="awaiting recovery deployment";throw Error();}
       for(const path of ["/admin/login","/admin","/faq","/confirmation","/payment","/feedback"]) await page(path);
       if(!(await page("/rent")).includes('data-booking="paused"')) throw Error();
     }
