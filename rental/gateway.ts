@@ -58,6 +58,7 @@ export async function openSession(
   config: ReturnType<typeof famGatewayConfig>,
   transport: typeof fetch = fetch,
   clock = Date.now,
+  returnPath: "/payment" | "/admin/gateway-check" = "/payment",
 ): Promise<Attempt> {
   let id: string | undefined;
   let status: number | undefined;
@@ -69,7 +70,7 @@ export async function openSession(
       {
         amount: attempt.amount / 100,
         webhook_url: config.callbackUrl,
-        redirect_url: config.origin + "/payment",
+        redirect_url: config.origin + returnPath,
       },
       transport,
     );
