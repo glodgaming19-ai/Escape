@@ -1,3 +1,4 @@
+import { CreateOrder } from "./create-order";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { admin } from "../../../lib/admin";
@@ -6,7 +7,6 @@ import {
   armed,
   activationReport,
   diagnostic,
-  startDiagnostic,
   confirmDiagnostic,
 } from "../../../lib/owner-gateway-check";
 import { hosted } from "../../../rental/gateway";
@@ -30,18 +30,6 @@ async function owner(post = false) {
   const user = await admin();
   if (user?.role !== "owner") notFound();
   return user;
-}
-
-async function create(form: FormData) {
-  "use server";
-  const user = await owner(true);
-  if (form.get("approve") !== "one-rupee" || !armed(user.role)) notFound();
-  try {
-    await startDiagnostic(user);
-  } catch {
-    redirect(path + "?review=1");
-  }
-  redirect(path);
 }
 
 async function retry() {
@@ -130,19 +118,7 @@ export default async function Page({
         <p>Diagnostic storage unavailable. Stop here.</p>
       ) : !row ? (
         report.allowed && !review ? (
-          <form action={create} className="stack">
-            <label>
-              <input
-                required
-                type="checkbox"
-                name="approve"
-                value="one-rupee"
-              />{" "}
-              I have approval for one ₹1 payment from an authorised independent
-              payer.
-            </label>
-            <button className="btn">Create one live ₹1 order</button>
-          </form>
+          <CreateOrder />
         ) : (
           <p>Creation locked.</p>
         )
@@ -168,7 +144,7 @@ export default async function Page({
           ) : (
             <>
               <p>
-                Awaiting signed payment. If already debited, do not pay again.
+                Order created. Awaiting signed payment. If already debited, do not pay again.
                 Check the merchant ledger.
               </p>
               {armed(user.role) &&

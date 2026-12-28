@@ -90,11 +90,29 @@ export async function diagnostic(): Promise<Diagnostic | null> {
   return data;
 }
 
+export class DiagnosticFailure extends Error {
+  constructor(
+    public status: number,
+    code:
+      | "locked"
+      | "claimed"
+      | "storage"
+      | "expired"
+      | "save"
+      | "validation"
+      | "provider",
+  ) {
+    super(code);
+  }
+}
+
 // No retry, even on timeout. The database singleton is claimed before the provider POST.
 export async function startDiagnostic(user: { id: string; role: string }) {
-  if (!armed(user.role)) throw Error("Disabled");
+  if (!armed(user.role)) throw new DiagnosticFailure(409, "locked");
   const { error } = await table().insert({ requested_by: user.id });
-  if (error || !armed(user.role)) throw Error("Creation locked");
+  if (error?.code === "23505") throw new DiagnosticFailure(409, "claimed");
+  if (error) throw new DiagnosticFailure(503, "storage");
+  if (!armed(user.role)) throw new DiagnosticFailure(409, "expired");
   const result = await openSession(
     { amount: 100, state: "creating", started: Date.now() },
     famGatewayConfig(),
@@ -111,7 +129,14 @@ export async function startDiagnostic(user: { id: string; role: string }) {
     .is("provider_id", null)
     .select(fields)
     .single();
-  if (saved.error) throw Error("Reconcile at provider");
+  if (saved.error || !saved.data) throw new DiagnosticFailure(503, "save");
+  if (result.state !== "pending" || !result.id || !result.deadline)
+    throw new DiagnosticFailure(502, result.id ? "validation" : "provider");
+  if (
+    saved.data.provider_id !== result.id ||
+    saved.data.deadline !== result.deadline
+  )
+    throw new DiagnosticFailure(503, "save");
 }
 
 // Called only after the webhook has authenticated the raw provider bytes.
