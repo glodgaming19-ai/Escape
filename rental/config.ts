@@ -165,7 +165,9 @@ export const configSchema = z.object({
   policies: z.array(note.min(20)).length(6),
   version: name,
 });
-export type Config = z.infer<typeof configSchema>;
+export type Config = z.infer<typeof configSchema> & {
+  privateOffer?: {title:string; digest:string; emailHash:string; until:number; prior:string; order?:string}
+};
 export const defaults: Config = {
   products: [ps5],
   website,

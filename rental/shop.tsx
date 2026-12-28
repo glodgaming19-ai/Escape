@@ -427,6 +427,16 @@ function Section({
 export function Store({ data: d, page }: { data: Shop; page: string }) {
   const [sticky, setSticky] = useState(false);
   const ready = accepting(d);
+  const [trial,setTrial]=useState<{data:Shop;invite:string}>();
+  const [trialError,setTrialError]=useState("");
+  useEffect(()=>{
+    if(page!=="rent" || !location.hash.startsWith("#test="))return;
+    const invite=location.hash.slice(6);
+    let live=true;
+    api("privateShop",{invite}).then(data=>{if(live)setTrial({data,invite})})
+      .catch(error=>{if(live)setTrialError(error.message)});
+    return ()=>{live=false};
+  },[page]);
   const home = page === "home",
     w = d.website,
     ig = "https://www.instagram.com/" + w.instagram + "/";
@@ -508,7 +518,12 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
             </>
           )}
           <main className="shell stack">
-            {!ready && ["rent", "plans", "rentals"].includes(page) && (
+            {trialError && <p role="alert">{trialError}</p>}
+            {trial && page==="rent" && <>
+              <strong className="notice">Private test · Real ₹1 payment · No equipment, delivery or collection. All dates are illustrative.</strong>
+              <Rental d={trial.data} invite={trial.invite}/>
+            </>}
+            {!trial && !ready && ["rent", "plans", "rentals"].includes(page) && (
               <section className="panel end" data-booking="paused">
                 <div className="kicker">Escape Gaming Arena · Pune</div>
                 <h2>Reservations are paused</h2>
@@ -519,7 +534,7 @@ export function Store({ data: d, page }: { data: Shop; page: string }) {
                 </div>
               </section>
             )}
-            {page === "rent" && ready && <Rental d={d} />}
+            {page === "rent" && !trial && ready && <Rental d={d} />}
             {(home || page === "offers") && <Slides d={d} />}
             {(home || page === "rentals" || page === "plans") && (
               <>

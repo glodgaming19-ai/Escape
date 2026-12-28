@@ -874,12 +874,12 @@ test("automatic UPI checkout binds amount, hold, confirmation, deposit, invoice 
   const event = signed(noticePayload);
   assert.ok(event.kind === "live");
   let verified = false;
-  const v = await verify(attempt, mockConfig.apiKey, event, async (url) => {
+  const v = await verify(attempt, mockConfig.apiKey, event, async (url,init) => {
     const u = new URL(String(url));
     verified =
       u.hostname === "famgateway.in" &&
       u.pathname === "/api/verify-order.php" &&
-      u.searchParams.get("api_key") === mockConfig.apiKey &&
+      !u.searchParams.has("api_key") && new Headers(init?.headers).get("X-Api-Key") === mockConfig.apiKey &&
       u.searchParams.get("order_id") === providerID;
     return Response.json(noticePayload);
   });

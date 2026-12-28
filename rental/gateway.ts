@@ -26,6 +26,8 @@ export type Attempt = {
   utr?: string;
   reason?: string;
   received?: number;
+  signedAt?: number;
+  receiptMail?: "accepted" | "failed";
   recipient?: string;
 };
 export function enabled(env: NodeJS.ProcessEnv = process.env) {
@@ -58,7 +60,6 @@ export async function openSession(
   config: ReturnType<typeof famGatewayConfig>,
   transport: typeof fetch = fetch,
   clock = Date.now,
-  returnPath: "/payment" | "/admin/gateway-check" = "/payment",
 ): Promise<Attempt> {
   let id: string | undefined;
   let status: number | undefined;
@@ -70,7 +71,7 @@ export async function openSession(
       {
         amount: attempt.amount / 100,
         webhook_url: config.callbackUrl,
-        redirect_url: config.origin + returnPath,
+        redirect_url: config.origin + "/payment",
       },
       transport,
     );
@@ -194,9 +195,9 @@ export function proof(
   return { status: "success", transaction, amount: g.amount, utr: v.utr };
 }
 
-// The merchant specification documents query authentication for this endpoint.
+// Use V1's header authentication with V2's bounded, server-only transport.
 // Never forward redirects or put the URL, response, or transport error in logs.
-const privateGet: typeof fetch = async (input) => {
+const privateGet: typeof fetch = async (input, init) => {
   check(
     process.env.VERCEL_ENV === "production",
     "Gateway verification unavailable outside production.",
@@ -206,7 +207,10 @@ const privateGet: typeof fetch = async (input) => {
     const fail = () => reject(Error("Verification unavailable"));
     const req = get(
       String(input),
-      { signal: AbortSignal.timeout(6500) },
+      {
+        signal: AbortSignal.timeout(6500),
+        headers: { "X-Api-Key": new Headers(init?.headers).get("X-Api-Key")! },
+      },
       (res) => {
         let size = 0;
         const chunks: Buffer[] = [];
@@ -240,14 +244,12 @@ export async function verify(
   transport: typeof fetch = privateGet,
 ) {
   check(g.id && apiKey, "Missing payment configuration.");
-  const url = new URL("https://famgateway.in/api/verify-order.php");
-  url.searchParams.set("order_id", g.id);
-  url.searchParams.set("api_key", apiKey);
-  const res = await transport(url, {
-    cache: "no-store",
-    redirect: "error",
-    signal: AbortSignal.timeout(6500),
-  });
+  const res = await famGatewayResponse(
+    apiKey,
+    "/api/verify-order.php?" + new URLSearchParams({ order_id: g.id }),
+    undefined,
+    transport,
+  );
   return proof(await res.json(), res.status, g, notice);
 }
 
@@ -305,7 +307,7 @@ export function applyProof(s: State, o: Order, v: Proof, now: number) {
     if (amount)
       o.payments.push({
         amount,
-        type,
+        type: o.product === "PRIVATE_TEST" ? "Test payment" : type,
         method: "FamGateway UPI",
         verified: true,
         at: now,

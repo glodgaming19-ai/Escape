@@ -1,7 +1,7 @@
 import { db } from "./db";
 import { famGatewayConfig } from "./famgateway-config";
 import { productionSite } from "./site";
-import { openSession, verify, type signedNotice } from "../rental/gateway";
+import { verify, type signedNotice } from "../rental/gateway";
 
 type Notice = Extract<ReturnType<typeof signedNotice>, { kind: "live" }>;
 export type Diagnostic = {
@@ -14,73 +14,6 @@ export type Diagnostic = {
 const table = () => db().from("owner_gateway_check");
 const fields = "provider_id,deadline,transaction_id,utr,verified_at";
 
-// Only fixed labels, categories and clock readings may reach the Owner page.
-// Never include raw environment strings, provider responses or order details.
-export function activationReport(
-  role: string | undefined,
-  env = process.env,
-  now = Date.now(),
-) {
-  const config = famGatewayConfig(env);
-  const until = Date.parse(env.FAMGATEWAY_DIAGNOSTIC_UNTIL || "");
-  function closed(value: string | undefined) {
-    if (value === "false") return null;
-    if (!value) return "Missing. Set exactly false in Production.";
-    if (value.trim() === "false") return "Remove whitespace around false.";
-    return "Must be exactly false in Production.";
-  }
-  const checks = {
-    "Owner session": role === "owner" ? null : "Owner required.",
-    VERCEL_ENV: env.VERCEL_ENV === "production" ? null : "Production required.",
-    SITE_URL:
-      config.origin === productionSite
-        ? null
-        : !env.SITE_URL?.trim()
-          ? "Missing."
-          : !config.origin
-            ? "Use a bare HTTPS origin without credentials, path, query or fragment."
-            : "Wrong origin. Use https://www.glodcore.in.",
-    FAMGATEWAY_API_KEY: config.apiKey ? null : "Missing or blank.",
-    ESCAPE_UPI_ID: config.receivingIdValid
-      ? null
-      : config.recipient
-        ? "Invalid UPI address format."
-        : "Missing or blank.",
-    FAMGATEWAY_LIVE_ENABLED: config.liveEnabled
-      ? null
-      : env.FAMGATEWAY_LIVE_ENABLED?.trim()
-        ? "Live gateway switch is not true."
-        : "Missing or blank.",
-    RENTAL_BOOKINGS_ENABLED: closed(env.RENTAL_BOOKINGS_ENABLED),
-    RENTAL_FAMGATEWAY_ENABLED: closed(env.RENTAL_FAMGATEWAY_ENABLED),
-    FAMGATEWAY_DIAGNOSTIC_UNTIL: !env.FAMGATEWAY_DIAGNOSTIC_UNTIL
-      ? "Missing."
-      : !Number.isFinite(until)
-        ? "Invalid timestamp. Use ISO UTC."
-        : until <= now
-          ? "Expired on this deployment."
-          : until - now > 3600000
-            ? "More than one hour ahead."
-            : null,
-  };
-  return {
-    checks,
-    allowed:
-      config.configured &&
-      Object.values(checks).every((reason) => reason === null),
-    serverUTC: new Date(now).toISOString(),
-    expiresUTC: Number.isFinite(until) ? new Date(until).toISOString() : null,
-  };
-}
-
-export function armed(
-  role: string | undefined,
-  env = process.env,
-  now = Date.now(),
-) {
-  return activationReport(role, env, now).allowed;
-}
-
 export async function diagnostic(): Promise<Diagnostic | null> {
   const { data, error } = await table()
     .select(fields)
@@ -90,38 +23,13 @@ export async function diagnostic(): Promise<Diagnostic | null> {
   return data;
 }
 
-// No retry, even on timeout. The database singleton is claimed before the provider POST.
-export async function startDiagnostic(user: { id: string; role: string }) {
-  if (!armed(user.role)) throw Error("Disabled");
-  const { error } = await table().insert({ requested_by: user.id });
-  if (error || !armed(user.role)) throw Error("Creation locked");
-  const result = await openSession(
-    { amount: 100, state: "creating", started: Date.now() },
-    famGatewayConfig(),
-    fetch,
-    Date.now,
-    "/admin/gateway-check",
-  );
-  const saved = await table()
-    .update({
-      provider_id: result.id ?? null,
-      deadline: result.state === "pending" ? result.deadline : null,
-    })
-    .eq("singleton", true)
-    .is("provider_id", null)
-    .select(fields)
-    .single();
-  if (saved.error) throw Error("Reconcile at provider");
-}
-
 // Called only after the webhook has authenticated the raw provider bytes.
 // Never promote a browser return, a synthetic event or a lookup alone.
 export async function receiveDiagnostic(
   event: Notice,
   transport?: typeof fetch,
 ) {
-  if (event.amount !== 100 || !process.env.FAMGATEWAY_DIAGNOSTIC_UNTIL)
-    return false;
+  if (event.amount !== 100) return false;
   const { data, error } = await table()
     .update({ transaction_id: event.transaction, utr: event.utr })
     .eq("provider_id", event.id)

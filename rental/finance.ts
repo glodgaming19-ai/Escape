@@ -3,7 +3,7 @@ import { balance, charge } from "./ledger";
 import { day, ended, stages, money } from "./catalog";
 export function finance(s: State, now: number) {
   const valid = s.orders.filter(
-    (o) => !ended.includes(o.status) || o.status === "Completed",
+    (o) => o.product !== "PRIVATE_TEST" && (!ended.includes(o.status) || o.status === "Completed"),
   );
   const paid = valid.filter((o) => balance(o).revenue > 0);
   const revenue = paid.reduce((a, x) => a + balance(x).revenue, 0);
@@ -60,6 +60,7 @@ export function finance(s: State, now: number) {
   };
 }
 export function orderMargin(s: State, o: Order, projected = false) {
+  if (o.product==="PRIVATE_TEST") return 0;
   let result = projected ? charge(o) : balance(o).revenue;
   for (const v of s.config.suppliers) {
     const ids = s.config.inventory
@@ -87,6 +88,7 @@ export function orderMargin(s: State, o: Order, projected = false) {
 export function alerts(s: State, now: number) {
   const a: { id: string; text: string }[] = [];
   for (const o of s.orders) {
+    if(o.product==="PRIVATE_TEST") continue;
     const b = balance(o),
       i = stages.indexOf(o.status);
     const add = (text: string) => a.push({ id: o.id, text });

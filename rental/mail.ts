@@ -107,8 +107,7 @@ export async function deliver(
     title + " · " + o.id,
     [
       o.title + " · " + o.status,
-      "Delivery · " + stamp(o.start) + " IST",
-      "Collection · " + stamp(o.end) + " IST",
+      ...(o.product==="PRIVATE_TEST" ? ["Payment test only. No equipment or delivery."] : ["Delivery · " + stamp(o.start) + " IST", "Collection · " + stamp(o.end) + " IST"]),
       "Payment · " + ledger.status,
       "Net rental paid · " +
         money(ledger.revenue) +
