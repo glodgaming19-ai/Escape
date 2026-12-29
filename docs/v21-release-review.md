@@ -1,0 +1,60 @@
+# Escape rental V2.1 release review
+
+**Hold production.** The release candidate builds on 2323ab3, 23ec1f1, c054fc7 and 9a84a1b. Check the current SHA in draft PR #1 before trusting any build result. See v21-traceability.csv for scope by original and final brief section. Verified rows refer to isolated tests only.
+
+## Operating limits
+
+The production domain stays www.glodcore.in. Instagram is @escapearena.in. Defaults retain the 28 December 2026 to 5 January 2027 IST acceptance period and the seven approved day prices. Equipment windows are independent. For a noon handover to work, both schedules must include noon. The default times are 10 am, noon, 2 pm and 6 pm. The equipment window is 30 December 2026 through 6 January 2027. Saved V2 settings remain unchanged until reviewed and saved by staff. Returning on the last equipment date still requires supplier cover through turnaround. The browser fixture uses a relative open window, test users and authorised sample stock. Its dates, countdown, inventory and financial numbers are not claims about the business.
+
+The baseline has no complete kit. Both new owner settings default to off. Read the owner checklist below. An unrelated order used to make missing units look reserved. Staff diagnostics check missing, blocked and supplier-constrained units independently of the public gate. Staff should check Overview → Availability diagnostics, Products, Suppliers, Inventory, Service Areas and Settings before accepting orders. Confirm equipment rights, matching time slots, pricing and stock. A release should never seed test units. A waitlist entry creates an enquiry. Staff contact the customer, obtain consent, create the rental with verified matching details and link the reference. Automatic messaging and one-click conversion are outstanding.
+
+## Verification scope
+
+The built Next.js application ran against disposable PostgreSQL, PostgREST and GoTrue in the cloud. An isolated test helper granted the service role insert access to bootstrap the fixture owner in rental_staff. This is not a production instruction. The browser run covered synthetic staff and customer workflows without hosted Storage or outbound email. Browser widths simulate viewports. The Next build reported a missing Next ESLint plugin warning. The separate scoped lint command passed.
+
+## Controls reviewed
+
+- The public storefront projects approved products and offers. The rate for a controller belongs in the dated checkout. Old custom banner artwork and edited text require an owner review. No game rights are inferred from artwork.
+- Orders use a customer-generated UUID, server fingerprint and a private tracking secret. Financial changes wait for a revision-checked commit. Staff receipts require a unique reference and independent verification. Processing, cancelled and failed entries are informational attempts. A later verified receipt must use the actual transaction reference. No automatic collection or money movement occurs.
+- Feedback uses the existing request type, a bounded rating and a category. Server checks restrict private order linking. Repeated identical messages from the same email and order are suppressed for one minute in addition to the IP/action counter. The displayed average and percentage use only matching scored entries. Resolved and Closed map to existing Completed and Rejected records. No private response is syndicated. Rejected feedback uses the separate Declined value. Customers may follow up on open feedback using their private credential. Admins can export a filtered date, category, rating and status report without names or free text. Support staff have a restricted read queue. Owners and administrators handle replies.
+- Login uses Supabase Auth in hosted environments. Staff roles are rechecked server-side. The review covered HTTP-only cookies, Origin checks, parameterised RPCs, private tracking, SQL grants, RLS and upload checks. The initial staff setup in docs/rental-operations.md is only for a verified identity after approved migration. No public admin registration. Session recovery emails, factor enrolment, private bucket policies and production cookie behaviour still need hosted verification.
+- Financial analytics include recorded payments and paid supplier costs. A cancellation with unreconciled funds requires human review. Profit projections rely on the stored costs. Customer and delivery details require authorised access. The private operations view hides names by default. The order table uses paginated RPC search, while Kanban, customer lists, requests, calendar, inspection, supplier editing and financial views still depend on larger state reads. Price changes and supplier edits remain administrator actions.
+- Existing controls include HSTS, frame denial, CSP, MIME sniffing protection, no referrer and restricted camera permissions. CSP still permits inline scripts. Origin checks do not replace authentication. Keep HTTPS and deployment protection enabled. Audit hosted Storage policies for rental-evidence separately. Review proxy header trust and Supabase rate-limit volume before public traffic. No external load test or firewall changes were made.
+
+## Payment provider decision
+
+The dashboard reference allowed a rental-specific adapter to be implemented. See [rental payment release](rental-payment-release.md) for current controls, remaining verification and the two migrations. The active webhook belongs to rental orders. Do not redirect historical orders to it.
+
+## Owner checklist in the web dashboards
+
+1. In Supabase → Authentication → Users invite staff by email. Verify the intended owner identity and follow the one-time bootstrap in rental-operations.md after the approved migration. Never grant the fixture service-role insert privilege in production. Check recovery templates and enrol privileged staff in MFA. Use /admin/login → Owner → Team access to assign confirmed staff. Test access revocation.
+2. In Settings leave orders paused. Set equipment dates independently of advance acceptance and match delivery and return times. In Suppliers record signed onward rental rights and a deadline covering inspection. Register real authorised units in Inventory. Use the exact PS5 kit kinds PS5,CONTROLLER,GTA6 in Products. GAME alone does not mean licensed GTA VI access. Verify commercial rights, age restrictions and game availability first. Only then may the owner confirm access in Settings. Review all custom campaign images and product descriptions. The public bundle projection checks a common future supply window. Check actual capacity per date under Overview.
+3. Approve service PIN/locality pairs, delivery hours, equipment condition, actual accessory cost, legal terms and refund timeline. The controller needs its own ready unit. Confirm the seven price totals. Do not enable an accessory costing more than its daily price. Test the full checkout, overlapping stock and inspection deadlines with staging records.
+4. Keep emergency manual checkout disabled unless explicitly authorised. Live rental payments remain disabled. Do not launch on manual fallback. During an authorised fallback, verify the reference in the receiving account before recording a receipt. Reconcile pending refunds before closing orders. Never count screenshots or processing attempts as paid.
+5. In Resend → Domains confirm an already verified sender. Use a restricted sending key in Vercel production environment variables. No DNS edits are authorised. The code sends branded invoice and verified order updates. Automated reminders, all feedback notifications and a durable mail queue are outstanding. Do not copy production keys to previews.
+6. In FamGateway consult merchant support for rental eligibility and current public documentation, test merchant access, webhook signing and refund support. If unsupported, Razorpay or Cashfree are candidates subject to separate approval and onboarding. No provider has been switched.
+
+## Environment checklist
+
+No production dashboard variables were accessible to this review. Their hosted presence is unknown. The following values must be scoped independently under Vercel → escape-gaming-arena → Settings → Environment Variables. Use Supabase → Project Settings → API Keys or Connect. Credentials stay in the dashboards.
+
+| Variable | Use and scope | Owner action |
+|---|---|---|
+| SITE_URL | Required production canonical HTTPS origin. Use the preview origin for staging. | Verify www.glodcore.in in production |
+| SUPABASE_URL | Required for data and sign-in. Vercel production expects the specified project. Previews reject that project. | Supply a separate test project only when approved. Without one preview is read-only marketing with unavailable services |
+| SUPABASE_ANON_KEY | Required for staff Auth | Confirm the matching publishable or anon credential per project |
+| SUPABASE_SERVICE_ROLE_KEY | Required server-only administrative Data API | Confirm matching secret or service-role credential per project |
+| RESEND_API_KEY and TICKET_EMAIL_FROM | Required for outbound order updates only. Production sends only | Verify sender and restricted key |
+| FAMGATEWAY_API_KEY and ESCAPE_UPI_ID | Required server credentials for online rentals | Do not add to preview. Setting them will not enable rental payments |
+| FAMGATEWAY_LIVE_ENABLED and RENTAL_FAMGATEWAY_ENABLED | Must remain unset or false | No live tests. No separate rental webhook variable exists yet |
+| VERCEL_ENV | Automatic platform environment | Verify Preview and Production scopes |
+| Cache and health | In-memory metrics and public catalogue cache | No paid services or keys required. Durable alerts pending |
+
+## Cloud release gates
+
+1. In Supabase Dashboard verify project ljmjxhjummdkqsyvjeaj. User preflight reported V2 present and V2.1 absent, zero rental counts and no duplicates. This says nothing about other application or Auth tables. Preserve all production records. The pending operations migration must be followed by 20261227000000_rental_gateway.sql.
+2. Before backup obtain approval for destination, access and quota. Check Supabase organization → Projects and Usage. No new project or paid plan has been authorised. Use an isolated approved cloud job, temporary least-privilege access and private encrypted remote storage. Keep the recovery key separate. Never put exports, passwords, secret keys or real customer data in chat, repository, CI logs, build artifacts or Vercel. No computer-side installation or download is required.
+3. Capture schema, roles, RLS, routines and grants including managed schema privileges, application records, supported Auth data, settings, secrets inventory and the actual arena-banners, rental-art and rental-evidence objects. Verify authenticated encryption and file digests. Restore the approved backup into isolated cloud staging, with outbound mail, payment and job integrations disabled. Compare records, objects, access tests and role boundaries. The synthetic tests cannot satisfy this gate.
+4. Obtain separate approval for the guarded migration. Check the current schema and duplicates again, rehearse on the restored copy, control writes, verify a fresh recovery point, then apply once only with explicit permission. Compare post-migration counts and run docs/verify-rental-access.sql. Do not reset data or apply the raw and guarded versions twice.
+5. Before any push, confirm preview permission. GitHub → Settings → Rules → Rulesets should require the verify check. Vercel → Project → Settings should isolate preview variables and gate production promotion on successful checks. Verify SITE_URL=https://www.glodcore.in and SUPABASE_URL=https://ljmjxhjummdkqsyvjeaj.supabase.co. No new credentials are needed for these changes. Keep the prior deployment available.
+6. Only after explicit production approval, verify the signed-out redirect, an authorised login, availability and private tracking. If a critical check fails, stop requests, roll back the application, check legacy profile access and reconcile new orders. Never automatically reverse a database migration.

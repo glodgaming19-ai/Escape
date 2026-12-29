@@ -1,0 +1,25 @@
+name: Public domain checks
+on:
+  push:
+    branches: [escapearena-v21, website-preview, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node tests/public-domain.mjs
+      - if: github.ref_name != 'escapearena-v21'
+        run: npm ci --ignore-scripts --no-audit
+      - if: github.ref_name != 'escapearena-v21'
+        run: node tests/hosted-preview.mjs --public
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
