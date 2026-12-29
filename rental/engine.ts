@@ -522,7 +522,7 @@ export function createOrder(
   check(
     !s.orders.some(
       (o) =>
-        o.gateway &&
+        o.product !== "PRIVATE_TEST" && o.gateway &&
         ["unknown", "creating", "review"].includes(o.gateway.state) &&
         (o.customer.email === c.email || o.customer.phone === c.phone) &&
         o.start < start + day * input.days &&
@@ -558,7 +558,7 @@ export function createOrder(
   check(units, "This kit is no longer available for the entire rental.");
   const same = s.orders.filter(
     (o) =>
-      !ended.includes(o.status) &&
+      o.product !== "PRIVATE_TEST" && !ended.includes(o.status) &&
       (o.customer.phone === c.phone || o.customer.email === c.email),
   );
   check(
@@ -574,7 +574,7 @@ export function createOrder(
         fingerprint: hash(JSON.stringify(input)),
       }),
       ...q,
-      id: ref(now),
+      id: ref(now, q.product==="PRIVATE_TEST" ? "TEST" : "RNT"),
       created: now,
       secret: hash(token),
       pass: random(),
@@ -916,7 +916,9 @@ export function adminChange(s: State, body: unknown, now: number) {
     .object({ op: key, id: key.optional(), value: z.unknown() })
     .parse(body);
   if (op === "configure") {
-    const c = configSchema.parse(value);
+    const c: Config = configSchema.parse(value);
+    check(!c.products.some(p=>p.id==="PRIVATE_TEST"), "Reserved product ID.");
+    if(s.config.privateOffer)c.privateOffer=s.config.privateOffer;
     validate(c);
     if (
       JSON.stringify(c.policies) !== JSON.stringify(s.config.policies) ||
@@ -1045,7 +1047,7 @@ export function adminChange(s: State, body: unknown, now: number) {
         "Wait for checkout verification.",
       );
       check(
-        o && !ended.includes(o.status),
+        o && o.product!=="PRIVATE_TEST" && !ended.includes(o.status),
         "Link an active order before scheduling.",
       );
       if (r.topic === "Extension") {
@@ -1103,6 +1105,7 @@ export function adminChange(s: State, body: unknown, now: number) {
   }
   const o = s.orders.find((x) => x.id === id);
   check(o, "Unknown order.");
+  check(o.product!=="PRIVATE_TEST","Payment tests are read-only. No fulfilment.");
   check(
     !o.gateway ||
       o.gateway.state === "paid" ||

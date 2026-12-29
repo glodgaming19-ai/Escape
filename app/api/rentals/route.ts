@@ -32,7 +32,8 @@ import {
   privateOrder,
   tracking,
 } from "../../../rental/engine";
-import { check, RentalError } from "../../../rental/config";
+import { privateMode, privateState, issuePackage, priorPayment } from "../../../rental/private-package";
+import { check, RentalError, shop } from "../../../rental/config";
 const out = (v: unknown, status = 200) =>
   NextResponse.json(v, {
     status,
@@ -68,10 +69,11 @@ async function handle(req: NextRequest) {
     };
     const purchase = ["calendar", "order", "checkoutCode"].includes(action);
     const production = process.env.VERCEL_ENV === "production";
-    if (purchase && !(await checkoutAccess()))
+    const trial = action==="privateShop" || (purchase && d.invite !== undefined);
+    if (purchase && !trial && !(await checkoutAccess()))
       return send({ error: "Reservations are paused. Contact Escape for updates." }, 503);
     const restricted = [
-      "testEmail",
+      "offer", "priorPayment", "testEmail",
       "admin",
       "change",
       "scan",
@@ -121,7 +123,7 @@ async function handle(req: NextRequest) {
                     status: o.status,
                   }))
               : staff.role === "finance"
-                ? s.orders.flatMap((o) =>
+                ? s.orders.filter(o=>o.product!=="PRIVATE_TEST").flatMap((o) =>
                     o.payments.map((p) => ({
                       id: o.id,
                       type: p.type,
@@ -135,6 +137,19 @@ async function handle(req: NextRequest) {
       }
       if (!["owner", "admin"].includes(staff.role))
         return send({ error: "Access denied." }, 403);
+      if(action==="priorPayment" || action==="offer"){
+        check(staff.role==="owner","Owner approval required.");
+        const state=await readState();
+        privateMode(state);
+        const prior=await priorPayment();
+        if(action==="priorPayment")return send({prior});
+        check(state.revision===d.revision,"Reload the Control Centre.");
+        check(state.config.settings.policiesApproved && state.config.settings.deliveryEnabled && state.config.areas.some(a=>a.enabled) && state.config.settings.holdMinutes>=11,
+          "Check terms approval, delivery, service area and hold time first.");
+        const link=issuePackage(state,d,prior,Date.now());
+        await commit(state,staff.id,"Private test invitation issued",prior);
+        return send({link});
+      }
       if (action === "testEmail") {
         if (localMode()) return send({error:"Production only."},403);
         const client = db();
@@ -220,6 +235,7 @@ async function handle(req: NextRequest) {
       if (
         ![
           "area",
+          "privateShop",
           "checkoutCode",
           "calendar",
           "track",
@@ -291,7 +307,13 @@ async function handle(req: NextRequest) {
         mode === "track" ? z.string().max(80).parse(d.id) : "",
       ),
       now = Date.now();
-    if (purchase && production &&
+    let checkout = s;
+    if (trial) {
+      check(production && mailReady() && await gatewayReady(),"Private automatic checkout unavailable.");
+      checkout=privateState(s,d,now);
+      if(action==="privateShop")return send({...shop(checkout.config,now),automatic:true});
+    }
+    if (purchase && !trial && production &&
         (s.revision < 0 || !mailReady() || !launchReady(s.config, now) ||
           (action!=="checkoutCode" && d.product!=="PS5") ||
           (action==="order" && d.paymentMode!=="automatic")))
@@ -430,7 +452,7 @@ async function handle(req: NextRequest) {
         );
         const automatic = await gatewayReady();
         if (production && !automatic) return send({error:"Online checkout is temporarily unavailable."},503);
-        const { diagnostics, ...result } = calendar(s, d, now, automatic);
+        const { diagnostics, ...result } = calendar(checkout, d, now, automatic);
         // Staff diagnostics still show future stock while the public gate is closed.
         if (result.closed)
           return send({
@@ -457,12 +479,17 @@ async function handle(req: NextRequest) {
         }
         const r =
           action === "order"
-            ? createOrder(s, d, now, automatic)
+            ? createOrder(checkout, d, now, automatic)
             : enquiry(s, d, now);
         const target = automatic
           ? s.orders.find((o) => o.id === r.id)
           : undefined;
         if (target) {
+          if(trial){
+            check(target.product==="PRIVATE_TEST" && !target.units.length && !target.kinds.length && s.config.privateOffer,"Invalid test allocation.");
+            check(await priorPayment()===s.config.privateOffer.prior,"Earlier payment needs review.");
+            s.config.privateOffer.order=target.id;
+          }
           reserve(target, now);
           check(await verifyCheckoutEmail(target.customer.email, d.emailProof),
             "Check your email code or request a new one. No payment has been made.");

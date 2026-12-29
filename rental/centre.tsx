@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useCallback, useRef } from "react";
+import { PrivatePackage } from "./private-package-form";
 import { recoveryFragment } from "./recovery";
 import { OrderPage } from "./orders";
 import { Menu, Bell, ArrowUpRight, Maximize, LogOut } from "lucide-react";
@@ -159,6 +160,7 @@ function Chart({ s }: { s: State }) {
   }
   const counts = ["Order dates", "Duration", "Equipment days"].includes(mode);
   for (const o of s.orders) {
+    if(o.product==="PRIVATE_TEST")continue;
     if (mode === "Order dates") add(dateKey(o.created), 1);
     else if (!ended.includes(o.status) || o.status === "Completed") {
       if (mode === "Duration") add(o.days + " days", 1);
@@ -533,11 +535,12 @@ export function Centre({
         </button>
       </div>
     );
-  const { orders, config: c } = s,
+  const { config: c } = s,
+    orders = s.orders.filter(o=>o.product!=="PRIVATE_TEST"),
     f = finance(s, time),
     notes = alerts(s, time),
     q = query.toLowerCase().trim();
-  const detail = orders.find((x) => x.id === id);
+  const detail = s.orders.find((x) => x.id === id);
   const list = orders.filter(
     (o) =>
       (!q ||
@@ -849,6 +852,7 @@ export function Centre({
                 applied.
               </div>
             )}
+            {owner && page==="Products" && <PrivatePackage state={s} refresh={refresh} />}
             {["Owner", "Settings", "Payments"].includes(page) &&
               s.gatewayStatus && (
                 <article className="panel stack">

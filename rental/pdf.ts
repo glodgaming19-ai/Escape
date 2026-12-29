@@ -62,6 +62,7 @@ export async function rentalPdf(o: Order, kind: string) {
       "   •   " +
       o.customer.locality,
   );
+  if(o.product==="PRIVATE_TEST") line("TEST PAYMENT ONLY / NO EQUIPMENT OR DELIVERY");
   line(o.title + "   /   " + o.plan + "   /   " + o.days + " days");
   line(stamp(o.start) + " to " + stamp(o.end) + " IST");
   line([...o.items, ...o.additionalTitles].join(" • "));

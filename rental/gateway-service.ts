@@ -26,6 +26,7 @@ async function persist(id: string, change: (s: State, o: Order) => boolean) {
     const s = await readState();
     const o = s.orders.find((x) => x.id === id);
     check(o?.gateway, "No payment attempt.");
+    const wasPaid = o.gateway.state === "paid";
     if (!change(s, o)) return o;
     try {
       await commit(s, "FamGateway", "UPI • " + o.gateway.state, id);
@@ -34,18 +35,35 @@ async function persist(id: string, change: (s: State, o: Order) => boolean) {
       continue;
     }
     // Schedule only after the winning commit, outside the retry path.
-    if (o.emailVerified && o.gateway.state === "paid")
+    if (!wasPaid && o.emailVerified && o.gateway.state === "paid")
       after(async () => {
+        let accepted = false;
         try {
           const { rentalPdf } = await import("./pdf");
-          await deliver(o, await rentalPdf(o,"Receipt"), "Payment confirmed • Receipt");
+          accepted = (
+            await deliver(
+              o,
+              await rentalPdf(o, "Receipt"),
+              "Payment confirmed • Receipt",
+            )
+          ).ok;
         } catch {
           console.warn("Rental receipt generation failed");
           await deliver(o, undefined, "Payment confirmed");
         }
+        if (o.product === "PRIVATE_TEST") {
+          await persist(o.id, (_, current) => {
+            if (
+              current.gateway?.state !== "paid" ||
+              current.gateway.receiptMail
+            )
+              return false;
+            current.gateway.receiptMail = accepted ? "accepted" : "failed";
+            return true;
+          }).catch(() => console.warn("Test receipt status unavailable"));
+        }
       });
     return o;
-
   }
   throw Error("Payment persistence unavailable");
 }
@@ -93,6 +111,20 @@ export async function reconcile(
           notice.amount === g.amount),
       "Conflicting payment notification.",
     );
+    if (notice && o.product === "PRIVATE_TEST" && !g.signedAt)
+      return persist(o.id, (_, current) => {
+        const attempt = current.gateway!;
+        check(
+          attempt.id === notice.id &&
+            attempt.utr === notice.utr &&
+            attempt.transaction === notice.transaction &&
+            attempt.amount === notice.amount,
+          "Notification mismatch.",
+        );
+        if (attempt.signedAt) return false;
+        attempt.signedAt = Date.now();
+        return true;
+      });
     return o;
   }
   const v = await verify(g, famGatewayConfig().apiKey, notice);
@@ -111,7 +143,16 @@ export async function reconcile(
           current.gateway.transaction === v.transaction,
         "Conflicting receipt.",
       );
-    return applyProof(s, current, v, Date.now());
+    const changed = applyProof(s, current, v, Date.now());
+    if (
+      notice &&
+      current.product === "PRIVATE_TEST" &&
+      !current.gateway.signedAt
+    ) {
+      current.gateway.signedAt = Date.now();
+      return true;
+    }
+    return changed;
   });
 }
 export function checkoutView(o: Order) {

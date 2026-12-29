@@ -30,7 +30,7 @@ export function balance(o: Price & { payments: Payment[] }) {
       (p.type === "Pending refund" ? p.amount - (p.settledAmount || 0) : 0),
     0,
   );
-  const due = charge(o) - revenue,
+  const due = charge(o) - revenue - sum("Test payment"),
     security = o.deposit - held;
   const latest = o.payments.at(-1)?.type;
   return {

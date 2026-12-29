@@ -254,7 +254,7 @@ type Slot = {
   status: string;
   outside: boolean;
 };
-export function Rental({ d }: { d: Shop }) {
+export function Rental({ d, invite }: { d: Shop; invite?:string }) {
   const [monitor, requestMonitor] = useState(false),
     [games, requestGames] = useState("");
   const stages = [
@@ -318,7 +318,7 @@ export function Rental({ d }: { d: Shop }) {
       .map(([id, count]) => ({ id, count })),
     coupon,
   };
-  const query = JSON.stringify({ product: id, days, coupon });
+  const query = JSON.stringify({ product: id, days, coupon, invite });
   useEffect(() => {
     const args = new URLSearchParams(location.search);
     if (d.products.some((x) => x.id === args.get("product")))
@@ -488,6 +488,7 @@ export function Rental({ d }: { d: Shop }) {
           } catch {}
         const r = await api("order", {
           ...body,
+          invite,
           requestKey,
           ...(calendar?.automatic ? {emailProof:{nonce:challenge?.nonce,code:mailCode}} : {}),
           paymentMode: calendar?.automatic ? "automatic" : "manual",
@@ -622,10 +623,10 @@ export function Rental({ d }: { d: Shop }) {
                   <p>{p.description}</p>
                   <p>{p.specs}</p>
                   <p>{p.conditions}</p>
-                  <p>Free delivery and collection in eligible areas.</p>
+                  {!invite && <p>Free delivery and collection in eligible areas.</p>}
                   <strong>
                     {calendar?.dates.some((t) => t.times.length)
-                      ? "Slots available for " + days + " days"
+                      ? "Slots available for " + days + (days===1?" day":" days")
                       : calendar?.reason ||
                         error ||
                         (d.online ? "Checking stock…" : "Availability offline")}
@@ -666,7 +667,8 @@ export function Rental({ d }: { d: Shop }) {
               </div>
             </div>
           )}
-          {step === 3 && (
+          {step === 3 && invite && <p>Test package · No add-ons or discounts.</p>}
+          {step === 3 && !invite && (
             <div className="panel stack">
               <img
                 className="extrasImage"
@@ -1043,12 +1045,9 @@ export function Rental({ d }: { d: Shop }) {
                       {calendar?.automatic ? (
                         <>
                           <h3>Secure UPI checkout</h3>
-                          <p>
-                            We’ll hold this kit while you pay. The rental is
-                            confirmed after FamGateway verifies the exact total.
-                          </p>
+                          <p>{invite ? "One real ₹1 payment. No kit is reserved." : "We’ll hold this kit while you pay. The rental is confirmed after FamGateway verifies the exact total."}</p>
                           <Breakdown q={q} />
-                          <p>Verify {customer.email} to receive your booking confirmation and receipt. Your dates are held only after you select Reserve &amp; pay.</p>
+                          <p>Verify {customer.email} to receive your booking confirmation and receipt. {!invite && "Your dates are held only after you select Reserve & pay."}</p>
                           <button className="icon" type="button" disabled={busy} onClick={async()=>{
                             if(sending.current)return;
                             sending.current=true;
@@ -1056,7 +1055,7 @@ export function Rental({ d }: { d: Shop }) {
                             show("");
                             try {
                               const email=customer.email;
-                              const {nonce}=await api("checkoutCode",{email});
+                              const {nonce}=await api("checkoutCode",{email,invite});
                               setChallenge({email,nonce});
                               setMailCode("");
                             } catch(e){show((e as Error).message);}
@@ -1141,7 +1140,7 @@ export function Rental({ d }: { d: Shop }) {
               Continue to {stages[step + 1]} <ArrowRight />
             </button>
           )}
-          {!step && (
+          {!step && !invite && (
             <>
               <button
                 className="icon"
